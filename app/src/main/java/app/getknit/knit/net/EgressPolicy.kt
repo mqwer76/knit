@@ -54,7 +54,8 @@ object EgressPolicy {
     ): Destination {
         val host = hostOf(target) ?: return Destination.THIRD_PARTY
         if (isOfficial(host)) return Destination.OFFICIAL
-        if (isLoopback(host)) return Destination.PRIVATE
+        // VPN（tailnet）内部：回环、私网段、CGNAT（Tailscale 100.64.0.0/10）都算私有通道，允许直连。
+        if (isLoopback(host) || isPrivateIpv4(host)) return Destination.PRIVATE
         return if (host in rules.relayHosts || host in rules.turnHosts) Destination.PRIVATE else Destination.THIRD_PARTY
     }
 
@@ -89,4 +90,24 @@ object EgressPolicy {
     }
 
     private fun isLoopback(host: String): Boolean = host == "localhost" || host == "127.0.0.1" || host == "::1"
+
+    /**
+     * 私网 IPv4（含 VPN/tailnet 的 CGNAT 段 100.64.0.0/10）：10/8、172.16/12、192.168/16、127/8、169.254/16、100.64/10。
+     * 这些地址只在 VPN/局域网内可达，不能在公网路由。
+     */
+    fun isPrivateIpv4(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        val c = parts[2].toIntOrNull() ?: return false
+        val d = parts[3].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 100 && b in 64..127) ||
+            a == 127 ||
+            (a == 169 && b == 254)
+    }
 }
