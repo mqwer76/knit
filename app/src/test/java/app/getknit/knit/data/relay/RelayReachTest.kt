@@ -23,7 +23,7 @@ class RelayReachTest {
             active = 1,
             connected = 1,
             coveredLabels = setOf("peer-a", "group-1"),
-            maxAttachBytes = 16 * 1024 * 1024,
+            maxAttachBytes = 16L * 1024 * 1024,
         )
 
     private fun spool(vararg scopes: ScopeStatus) =
@@ -207,7 +207,7 @@ class RelayReachTest {
                 powBits = 0,
                 lastError = null,
                 scopes = listOf(scopeOf(room), scopeOf(team), dm),
-                maxAttachBytes = 16 * 1024 * 1024,
+                maxAttachBytes = 16L * 1024 * 1024,
                 rooms = rooms,
             )
         val info = SpoolCommonsInfo(maxFrames = 500, ttlMs = 86_400_000L, maxBlob = 65_536)
@@ -311,7 +311,7 @@ class RelayReachTest {
         )
         // Too large is measured against the relays that take ours, not the biggest one that does not.
         val small = ScopeCrypto.SEALED_CHUNK_BYTES
-        val taking = covered.copy(maxAttachBytes = 16 * 1024 * 1024, uploadRooms = listOf(UploadRoom(small)))
+        val taking = covered.copy(maxAttachBytes = 16L * 1024 * 1024, uploadRooms = listOf(UploadRoom(small.toLong())))
         assertEquals(AttachmentRelay.TooLarge, attachmentReach("peer-a", ScopeCrypto.ATTACH_CHUNK_BYTES + 1, taking))
         assertEquals(AttachmentRelay.Relayable, attachmentReach("peer-a", ScopeCrypto.ATTACH_CHUNK_BYTES, taking))
     }
@@ -336,7 +336,7 @@ class RelayReachTest {
         val rooms =
             listOf(
                 UploadRoom(16 * 1024 * 1024, maxChunks = 5),
-                UploadRoom(ScopeCrypto.SEALED_CHUNK_BYTES * 2),
+                UploadRoom((ScopeCrypto.SEALED_CHUNK_BYTES * 2).toLong()),
             )
         assertEquals(AttachmentRelay.TooLarge, attachmentReach("peer-a", sixChunks, covered.copy(uploadRooms = rooms)))
         // Either relay alone is enough for what it does take (the union rule).
@@ -368,7 +368,7 @@ class RelayReachTest {
         val budget = ScopeCrypto.SEALED_CHUNK_BYTES * 2
         assertEquals(
             AttachmentRelay.Relayable,
-            attachmentReach("peer-a", twoChunks, covered.copy(maxAttachBytes = budget, uploadRooms = listOf(UploadRoom(budget)))),
+            attachmentReach("peer-a", twoChunks, covered.copy(maxAttachBytes = budget.toLong(), uploadRooms = listOf(UploadRoom(budget.toLong())))),
         )
     }
 
@@ -380,7 +380,7 @@ class RelayReachTest {
         val budget = ScopeCrypto.SEALED_CHUNK_BYTES * 2
         assertEquals(
             AttachmentRelay.TooLarge,
-            attachmentReach("peer-a", twoChunksPlusOne, covered.copy(maxAttachBytes = budget, uploadRooms = listOf(UploadRoom(budget)))),
+            attachmentReach("peer-a", twoChunksPlusOne, covered.copy(maxAttachBytes = budget.toLong(), uploadRooms = listOf(UploadRoom(budget.toLong())))),
         )
     }
 

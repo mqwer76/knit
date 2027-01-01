@@ -70,7 +70,7 @@ class SpoolConnectionTest {
         maxPull = maxPull,
         maxFramesCap = 10,
         maxTtlMs = 1,
-        maxAttachBytes = Int.MAX_VALUE,
+        maxAttachBytes = Int.MAX_VALUE.toLong(),
         maxAChunk = Int.MAX_VALUE,
         maxAget = Int.MAX_VALUE,
     )

@@ -92,7 +92,7 @@ class RelayDetailScreenContentTest {
         maxAttachBytes: Long? = if (connected) 26_214_400 else null,
         software: String? = null,
         powBits: Int? = if (connected) 0 else null,
-        uploads: RelayUploads? = maxAttachBytes?.let { RelayUploads.Open(it.toLong()) },
+        uploads: RelayUploads? = maxAttachBytes?.let { RelayUploads.Open(it) },
     ) = RelayRow(
         url = "wss://$HOST/spool/v1",
         host = HOST,
