@@ -115,6 +115,9 @@ class AttachmentStore(
         val reuse: AttachmentIdentities.Held? = null,
         val video: VideoInfo? = null,
         val thumb: Thumb? = null,
+        // fork B: > 8 MiB attachments sealed straight to disk via [LargeAttachmentIngest]; no Room blob,
+        // no in-memory ByteArray. Its hash/key/size fill the same MessageContent fields as a small file.
+        val large: app.getknit.knit.data.large.LargeAttachmentIngest.Descriptor? = null,
     )
 
     /**

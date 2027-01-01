@@ -35,8 +35,10 @@ import javax.crypto.spec.SecretKeySpec
  * 供调用方在发送前对照中继 `maxAttachBytes` 与未来的接收端 `MAX_CHUNKS` 扩容做预算。
  */
 class LargeFileSealer(
-    private val keys: ScopeCrypto.SealKeys,
-    private val scopeId: ByteArray,
+    // Only [chunks] and [sealedChunkAt] need the scope's sealing context; [sealTo] (the ingest-side
+    // stage) can run before any scope is chosen, so both default to unset here.
+    private val keys: ScopeCrypto.SealKeys? = null,
+    private val scopeId: ByteArray = ByteArray(0),
     private val maxFileBytes: Long = LargeTransferPolicy.MAX_FILE_BYTES,
 ) {
     /** [sealTo] 的结局：封好了（[Sealed.key] 随加密消息体走，跟今天一样），或以 [Reason] 拒绝。 */
@@ -170,6 +172,7 @@ class LargeFileSealer(
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
     ): Sequence<Chunk> =
         sequence {
+            val sealKeys = requireNotNull(keys) { "scope sealing keys are required for chunks()" }
             val aHashBytes = hashBytes(manifest.aHash)
             val total = manifest.chunkTotal
             var done = 0L
@@ -189,7 +192,7 @@ class LargeFileSealer(
                     yield(
                         Chunk(
                             index = index,
-                            blob = ScopeCrypto.sealChunk(keys, scopeId, aHashBytes, index, total, buf.copyOf(filled)),
+                            blob = ScopeCrypto.sealChunk(sealKeys, scopeId, aHashBytes, index, total, buf.copyOf(filled)),
                         ),
                     )
                     onProgress(done, manifest.sealedBytes)

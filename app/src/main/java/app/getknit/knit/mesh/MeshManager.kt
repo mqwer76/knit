@@ -4129,10 +4129,11 @@ class MeshManager(
                 // same reason.
                 attachmentName = attachment?.name,
                 attachmentSize =
-                    attachment
-                        ?.takeIf { BluetoothFetchGate.declaresSize(it.sizeBytes.toLong(), named = it.name != null) }
-                        ?.sizeBytes
-                        ?.toLong(),
+                    attachment?.large?.plainBytes
+                        ?: attachment
+                            ?.takeIf { BluetoothFetchGate.declaresSize(it.sizeBytes.toLong(), named = it.name != null) }
+                            ?.sizeBytes
+                            ?.toLong(),
                 // Read off the frames at ingest, and by the recipient off the same bytes when they land.
                 attachmentAnimated = attachment?.animated == true,
                 attachmentSticker = attachment?.sticker == true,
@@ -6283,6 +6284,12 @@ class MeshManager(
         attachment: AttachmentStore.Ingested,
         requireKey: Boolean = false,
     ): SealedAttachment? {
+        // fork B: a > 8 MiB file is already AES-GCM sealed in [largeBlobs] by [LargeAttachmentIngest];
+        // its ciphertext hash and key go straight into the message — nothing to read into memory or
+        // insert into the Room blobs table.
+        attachment.large?.let { d ->
+            if (largeBlobs?.exists(d.aHash) == true) return SealedAttachment(d.aHash, d.keyB64)
+        }
         attachment.reuse?.takeIf { blobs.exists(it.hash) && (!requireKey || it.key != null) }?.let { held ->
             if (held.hash != attachment.hash) blobs.deleteIfUnreferenced(attachment.hash)
             return SealedAttachment(held.hash, held.key)
