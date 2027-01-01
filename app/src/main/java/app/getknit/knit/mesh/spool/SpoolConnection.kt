@@ -1182,7 +1182,7 @@ class SpoolConnection(
         private const val MAX_PULL_CEILING = 256
 
         /** Two maximal attachments' worth — well past any honest `maxAttachBytes` (§12.2 suggests 16 MiB). */
-        private const val MAX_ATTACH_BYTES_CEILING = 4 * ScopeAttachments.MAX_ATTACHMENT_BYTES
+        private const val MAX_ATTACH_BYTES_CEILING = app.getknit.knit.data.LargeTransferPolicy.MAX_FILE_BYTES
 
         /**
          * HELLO limits are the spool's own claim about itself, taken verbatim until now — a hostile one

@@ -57,7 +57,7 @@ class FakeSpool(
     var attachments: Boolean = true,
     private val maxAget: Int = 32,
     private val maxAChunk: Int = 49_221,
-    private val maxAttachBytes: Int = 16_777_216,
+    private val maxAttachBytes: Long = 16_777_216,
     // The commons this spool runs (§7.4): its scope id and what the HELLO advertises about it. Null = no
     // commons, the HELLO omits the field, and a SUB for one is an ordinary unknown scope.
     commons: Pair<ByteArray, SpoolCommonsInfo>? = null,

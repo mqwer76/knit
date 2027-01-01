@@ -65,7 +65,7 @@ object DemoPlanes {
                     powBits = POW_BITS,
                     lastError = null,
                     scopes = scopes,
-                    maxAttachBytes = MAX_ATTACH_BYTES,
+                    maxAttachBytes = MAX_ATTACH_BYTES.toLong(),
                 ),
                 SpoolStatus(
                     url = RELAYS[1],

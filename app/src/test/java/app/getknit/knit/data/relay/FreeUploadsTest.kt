@@ -235,7 +235,7 @@ class FreeUploadsTest {
         at: String,
         uploads: SpoolUploads = SpoolUploads.Locked(SpoolUploads.MISSING),
         limit: Int? = null,
-        maxAttachBytes: Int? = 16 shl 20,
+        maxAttachBytes: Long? = 16 shl 20,
     ) = SpoolStatus(
         at,
         true,

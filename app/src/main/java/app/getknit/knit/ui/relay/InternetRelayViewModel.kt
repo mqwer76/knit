@@ -84,7 +84,7 @@ data class RelayRow(
     // What the relay's own screen adds, all facts about the live connection and so null while disconnected: the
     // largest attachment it takes in bytes (null too when it takes none, which [carriesPhotos] says), the software its
     // `/source` named (`SpoolSoftware.label`), and the proof-of-work bits its HELLO asks a stamp to carry (0: none).
-    val maxAttachBytes: Int? = null,
+    val maxAttachBytes: Long? = null,
     val software: String? = null,
     val powBits: Int? = null,
     // Whether the relay takes this phone's own uploads (C-7.6-24), apart from [maxAttachBytes]: a relay that carries
@@ -585,7 +585,7 @@ internal fun relayCalls(
  * open relay's limit is its own, or the files ticket's `am` (C-7.6-32) where that is smaller.
  */
 internal fun relayUploads(status: SpoolStatus): RelayUploads? {
-    val relayMax = status.maxAttachBytes?.toLong() ?: return null
+    val relayMax = status.maxAttachBytes ?: return null
     return when (val uploads = status.uploads) {
         SpoolUploads.Open -> {
             val ticketMax = (status.ticket as? SpoolTicketState.Accepted)?.am

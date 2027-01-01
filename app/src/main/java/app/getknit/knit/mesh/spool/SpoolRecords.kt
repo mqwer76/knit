@@ -150,7 +150,7 @@ class SpoolLimits(
     val maxPull: Int,
     val maxFramesCap: Int,
     val maxTtlMs: Long,
-    val maxAttachBytes: Int? = null,
+    val maxAttachBytes: Long? = null,
     val maxAChunk: Int? = null,
     val maxAget: Int? = null,
 ) {

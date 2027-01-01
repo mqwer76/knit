@@ -337,7 +337,7 @@ private fun ConnectionSection(relay: RelayRow) {
         DetailRow(
             stringResource(R.string.relays_detail_downloads),
             relay.maxAttachBytes?.let {
-                stringResource(R.string.relays_detail_downloads_limit, Formatter.formatShortFileSize(context, it.toLong()))
+                stringResource(R.string.relays_detail_downloads_limit, Formatter.formatShortFileSize(context, it))
             } ?: stringResource(R.string.relays_detail_downloads_none),
         )
         relay.uploads?.let { uploads ->

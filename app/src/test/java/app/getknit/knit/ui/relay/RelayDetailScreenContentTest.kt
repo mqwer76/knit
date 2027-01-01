@@ -89,7 +89,7 @@ class RelayDetailScreenContentTest {
         calls: RelayCalls? = null,
         account: RelayAccount? = null,
         freeUploads: FreeUploadChoice? = null,
-        maxAttachBytes: Int? = if (connected) 26_214_400 else null,
+        maxAttachBytes: Long? = if (connected) 26_214_400 else null,
         software: String? = null,
         powBits: Int? = if (connected) 0 else null,
         uploads: RelayUploads? = maxAttachBytes?.let { RelayUploads.Open(it.toLong()) },

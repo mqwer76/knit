@@ -204,7 +204,7 @@ class SpoolStatus(
     val powBits: Int,
     val lastError: String?,
     val scopes: List<ScopeStatus>,
-    val maxAttachBytes: Int? = null,
+    val maxAttachBytes: Long? = null,
     // The commons rooms this spool advertised in its HELLO (§7.4), null while disconnected or when it runs none:
     // what the relay row's Join and an invite's preview read, by the room's tag.
     val adverts: CommonsAdverts? = null,

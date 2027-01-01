@@ -501,7 +501,7 @@ class InternetRelayViewModelTest {
         // ticket's `am` caps them below the relay's limit.
         fun status(
             uploads: SpoolUploads,
-            maxAttachBytes: Int? = 26_214_400,
+            maxAttachBytes: Long? = 26_214_400,
             am: Long? = null,
         ) = SpoolStatus(
             url = OTHER,

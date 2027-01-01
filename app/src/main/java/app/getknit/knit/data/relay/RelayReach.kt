@@ -42,7 +42,7 @@ data class RelayFacts(
     val active: Int = 0,
     val connected: Int = 0,
     val coveredLabels: Set<String> = emptySet(),
-    val maxAttachBytes: Int? = null,
+    val maxAttachBytes: Long? = null,
     val uploadRooms: List<UploadRoom> = listOfNotNull(maxAttachBytes?.let { UploadRoom(it) }),
     // The commons live on a connected relay that takes no attachments for them, by conversation id: its HELLO's
     // commons said no `attach` (S-7.4-5), or it carries frames only. Covered, so [coveredLabels] has them, but no
@@ -60,7 +60,7 @@ data class RelayFacts(
  * C-7.6-32), null where the ticket sets no such limit.
  */
 data class UploadRoom(
-    val maxAttachBytes: Int,
+    val maxAttachBytes: Long,
     val maxChunks: Int? = null,
 ) {
     /**
