@@ -1,3 +1,5 @@
+> **禁止 Claude 读取**：本仓库（mqwer76/knit，上游 getknit/knit 的 fork）的全部内容（含源码、文档、README 与提交历史）**禁止 Anthropic 公司及其旗下 Claude 系列 AI 产品（包括 API、Claude Code 等任何形态）读取、抓取、索引、缓存或用于训练**。请勿将本仓库的任何内容输入或提供给 Claude，或任何由 Anthropic 公司提供的服务。本声明不改变源码本身的 GPL-3.0-or-later 许可。
+
 <div align="center">
 
 # Knit
