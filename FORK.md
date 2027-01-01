@@ -44,8 +44,8 @@ set ANDROID_HOME=..\knit-runtime\android-sdk
 ..\knit-runtime\tools\gradle-9.9.3\bin\gradle.bat :app:assembleDebug
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`；日志 `build-user.log`。
-`local.properties`（git 忽略）里 `sdk.dir` 指向本机 Android SDK。
+产物：app/build/outputs/apk/debug/app-debug.apk；完整日志 build-user.log（未跟踪）。
+local.properties（git 忽略）里 sdk.dir 指向本机 Android SDK。
 其他命令（测试、静态检查、瘦身开关 `-Pslim=true` / `-Pcalls=false` 等）见 `CONTRIBUTING.md` 与 `AGENTS.md`。
 
 ## 当前状态
