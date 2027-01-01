@@ -333,7 +333,7 @@ class InternetRelayViewModelTest {
 
             val rows = state(vm()).relays.associateBy { it.url }
             val live = rows.getValue(TOKENED)
-            assertEquals(26_214_400, live.maxAttachBytes)
+            assertEquals(26_214_400L, live.maxAttachBytes)
             assertEquals("knit-spool 0.9.0", live.software)
             assertEquals(12, live.powBits)
             assertEquals(RelayUploads.Open(26_214_400L), live.uploads)

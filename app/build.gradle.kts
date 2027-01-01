@@ -1863,6 +1863,9 @@ dependencies {
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)
+    // okio on the test classpath: FreeUploadsTest builds a Storage whose atomicMove replaces (the
+    // Windows JVM default refuses a move onto an existing file), and its FileSystem wrapper is okio's.
+    testImplementation("com.squareup.okio:okio:3.18.2")
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.koin.test.junit4)
     testImplementation(libs.mockk) // relaxed mocks of the concrete Room-backed repos in InboundPipelineTest

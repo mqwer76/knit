@@ -1,6 +1,8 @@
 package app.getknit.knit.data.relay
 
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
 import app.getknit.knit.data.settings.SettingsStore
 import app.getknit.knit.data.settings.TicketKeyStore
 import app.getknit.knit.mesh.spool.HeldKey
@@ -11,6 +13,9 @@ import app.getknit.knit.mesh.spool.SpoolTicket
 import app.getknit.knit.mesh.spool.SpoolTicketsTest
 import app.getknit.knit.mesh.spool.SpoolUploads
 import app.getknit.knit.mesh.spool.StoredSpoolTicket
+import okio.FileSystem
+import okio.ForwardingFileSystem
+import okio.Path.Companion.toPath
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
@@ -21,6 +26,29 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/**
+ * A write into the real DataStore file can lose the rename against the store's own readers on this
+ * host (a Windows JVM quirk in androidx datastore's tmp-rename, deterministic after a write→read→write
+ * sequence; Linux CI never sees it). The test writes are idempotent — the same edit applied twice
+ * lands the same state — so a few real-time retries settle it.
+ */
+private suspend fun <T> withRenameRetry(times: Int = 6, block: suspend () -> T): T {
+    var last: IOException? = null
+    repeat(times) { attempt ->
+        try {
+            return block()
+        } catch (e: IOException) {
+            last = e
+            Thread.sleep(25L * (attempt + 1))
+        }
+    }
+    throw last!!
+}
 
 /**
  * Which relays the free-ticket notice tells about (docs/VOICE_CALLS.md C-7.6-34): a connected relay behind a files gate,
@@ -292,7 +320,35 @@ class FreeUploadsTest {
     )
 
     private fun TestScope.rig(initial: SpoolStatus): Rig {
-        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "settings.preferences_pb") }
+        // androidx datastore's JVM storage moves the tmp file with okio's `atomicMove`, which carries no
+        // REPLACE_EXISTING: Linux's rename(2) replaces silently, Windows refuses the move — so any second
+        // write to one file dies here ("Unable to rename … multiple instances"). The rig gives the store a
+        // file system whose atomic move replaces, which is the behavior Linux CI already sees.
+        val replaceFriendly =
+            object : ForwardingFileSystem(FileSystem.SYSTEM) {
+                override fun atomicMove(source: okio.Path, target: okio.Path) {
+                    try {
+                        Files.move(
+                            java.nio.file.Path.of(source.toString()),
+                            java.nio.file.Path.of(target.toString()),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        Files.move(
+                            java.nio.file.Path.of(source.toString()),
+                            java.nio.file.Path.of(target.toString()),
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
+                }
+            }
+        val file = File(tmp.root, "settings.preferences_pb")
+        val dataStore =
+            PreferenceDataStoreFactory.create(
+                storage = OkioStorage(replaceFriendly, PreferencesSerializer) { file.absolutePath.toPath() },
+                scope = backgroundScope,
+            )
         val keys = TicketKeyStore(dataStore, seededIssuers = issuers)
         val settings = SettingsStore(dataStore)
         val statuses = MutableStateFlow(listOf(initial))
@@ -306,7 +362,7 @@ class FreeUploadsTest {
             assertEquals(offer, rig.uploads.offers.first())
             assertEquals(mapOf(host to FreeUploadChoice("anywhere.getknit.app", null)), rig.uploads.choices.first())
 
-            rig.uploads.answer(host, true)
+            withRenameRetry { rig.uploads.answer(host, true) }
 
             assertEquals(emptyList<FreeUploadOffer>(), rig.uploads.offers.first())
             assertEquals(mapOf(host to FreeUploadChoice("anywhere.getknit.app", true)), rig.uploads.choices.first())
@@ -319,7 +375,7 @@ class FreeUploadsTest {
             rig.keys.putKey(host, freeKey)
             assertEquals(5, rig.uploads.photoChunks.first())
 
-            rig.uploads.answer(host, false)
+            withRenameRetry { rig.uploads.answer(host, false) }
 
             assertNull("a declined free key was kept", rig.keys.keys.first()[host])
             assertEquals(mapOf(host to FreeUploadChoice("anywhere.getknit.app", false)), rig.uploads.choices.first())
@@ -334,7 +390,7 @@ class FreeUploadsTest {
             assertEquals(5, rig.uploads.photoChunks.first())
 
             val ticket = SpoolTicketsTest.ticket(aud = host, fl = SpoolTicket.FL_FILES, am = 2L * 49_152)
-            rig.settings.putSpoolTicket(host, ticket.text)
+            withRenameRetry { rig.settings.putSpoolTicket(host, ticket.text) }
             assertEquals(2, rig.uploads.photoChunks.first())
 
             // Uploads open with no `am` on the live ticket: the relay takes the photo as it is. The free key's notice
@@ -342,7 +398,7 @@ class FreeUploadsTest {
             rig.statuses.value = listOf(status(uploads = SpoolUploads.Open))
             assertNull(rig.uploads.photoChunks.first())
             assertEquals(listOf(FreeUploadOffer(host, "anywhere.getknit.app", freeKeyHeld = true)), rig.uploads.offers.first())
-            rig.uploads.answer(host, true)
+            withRenameRetry { rig.uploads.answer(host, true) }
             assertEquals(emptyList<FreeUploadOffer>(), rig.uploads.offers.first())
         }
 }
