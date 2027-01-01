@@ -895,6 +895,8 @@ val meshModule =
                 databaseLoss = get(),
                 // A DM's "session was reset" lines: a diagnostic, in debug builds only.
                 sessionResetNotices = BuildConfig.DEBUG,
+                // fork B（5GB 大文件）：磁盘密文仓库，> 8 MiB 附件不再进 Room blobs 表。
+                largeBlobs = get(),
             ).also { manager ->
                 // The compact LoRa DM (ADR 2026-10.x9fa), where the build carries the plane: the transport is reached at
                 // call time, the seam the two constructions need one late edge for. Unbound, the profile never claims it.

@@ -676,6 +676,8 @@ class MeshManager(
     private val databaseLoss: DatabaseLossMark? = null,
     // Whether a reset of a DM session leaves a line in its thread, a diagnostic handed to the pipeline: debug builds only.
     sessionResetNotices: Boolean = false,
+    // fork B（5GB 大文件）：磁盘密文仓库；null 时 spool 附件维持上游 8 MiB 内存上限。
+    private val largeBlobs: app.getknit.knit.data.large.LargeBlobStore? = null,
 ) : MeshController,
     TransferSignals,
     UpdateSignals,
@@ -1660,6 +1662,7 @@ class MeshManager(
 
                         override suspend fun removeRestarted(ids: Collection<String>) = settings.removeResealRestarted(ids)
                     },
+                largeBlobs = largeBlobs,
             ).also { sync -> fieldLog?.sampler(SPOOL_FIELD_SAMPLER) { sync.status().map { it.fieldSample() } } }
         }
 

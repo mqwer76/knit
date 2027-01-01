@@ -8,6 +8,7 @@ import app.getknit.knit.mesh.CarriedFrame
 import app.getknit.knit.mesh.ForwardStore
 import app.getknit.knit.mesh.MeshMetrics
 import app.getknit.knit.mesh.PRESENCE_FRESH_MS
+import app.getknit.knit.net.EgressPolicy
 import app.getknit.knit.mesh.SPOOL_COVER_MS
 import app.getknit.knit.mesh.crypto.scope.ScopeCrypto
 import app.getknit.knit.mesh.protocol.FrameId
@@ -566,6 +567,10 @@ class ScopeSyncTest {
     @Test
     fun `a ticketed spool is asked for turn on every call and first, and an unticketed ent spool not at all`() =
         runTest {
+            // fork 路径控制：本例验 TURN 票据门控，先把测试中继域标为可信 ICE。
+            val savedIce = EgressPolicy.trustedIceHosts
+            EgressPolicy.trustedIceHosts = setOf("lab.example")
+            try {
             // Two plain relays carry the peer's scope; the lab relay takes tickets, and holds nothing of Bob's.
             val plain1 = FakeSpool(turn = true)
             val plain2 = FakeSpool(turn = true)
@@ -616,6 +621,9 @@ class ScopeSyncTest {
             assertEquals(before + 1, plain1.turnIssued + plain2.turnIssued)
             assertEquals(listOf("stun:lab.example:3478"), caller.sync.stunUrls())
             caller.sync.stop()
+            } finally {
+                EgressPolicy.trustedIceHosts = savedIce
+            }
         }
 
     @Test

@@ -1,5 +1,6 @@
 package app.getknit.knit.mesh.spool
 
+import app.getknit.knit.data.LargeTransferPolicy
 import app.getknit.knit.mesh.CarriedFrame
 import app.getknit.knit.mesh.crypto.scope.ScopeCrypto
 import app.getknit.knit.mesh.isValidBlobHash
@@ -8,6 +9,12 @@ import app.getknit.knit.mesh.protocol.CommonsPost
 import app.getknit.knit.mesh.protocol.FrameType
 import app.getknit.knit.mesh.protocol.WireCodec
 import app.getknit.knit.mesh.sha256Hex
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.AbstractSet
+import java.util.BitSet
+import java.util.Locale
 
 /**
  * The member-side attachment rules of `docs/SPOOL_PROTOCOL.md` §4.5/§9.5: which attachments a scope
@@ -28,13 +35,24 @@ import app.getknit.knit.mesh.sha256Hex
  */
 object ScopeAttachments {
     /**
-     * The largest attachment the app produces (`AttachmentStore.MAX_BYTES`), and therefore the largest a
-     * member will reassemble. Anything bigger is not a Knit attachment.
+     * The largest attachment the fork supports (`LargeTransferPolicy.MAX_FILE_BYTES` = 6 GiB, covering the
+     * 5 GB requirement). Replaces the upstream 8 MiB ceiling; chunks stay at the structural 48 KiB
+     * [ScopeCrypto.ATTACH_CHUNK_BYTES], so a 6 GiB attachment is 131 072 chunks — well inside `Int`.
+     *
+     * An attachment past [INLINE_MAX_ATTACHMENT_BYTES] never lives in memory or in the Room `blobs`
+     * table: it is sealed and reassembled on disk by [LargeFileSealer] and [DiskAssembly], and handed
+     * to the app through [app.getknit.knit.data.large.LargeBlobStore].
      */
-    const val MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+    const val MAX_ATTACHMENT_BYTES: Long = LargeTransferPolicy.MAX_FILE_BYTES
 
-    /** Chunks in the largest permitted attachment — 171 at the spec's 48 KiB chunk. */
-    val MAX_CHUNKS = chunkCount(MAX_ATTACHMENT_BYTES)
+    /** The old in-memory ceiling, kept as the boundary between the array-backed and the disk-backed paths. */
+    const val INLINE_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+
+    /** Chunks in the largest permitted attachment (6 GiB ÷ 48 KiB): 131 072. */
+    val MAX_CHUNKS: Int = chunkCount(MAX_ATTACHMENT_BYTES)
+
+    /** Chunks in the largest attachment that fits the in-memory [Assembly]: 171. */
+    val INLINE_MAX_CHUNKS: Int = chunkCount(INLINE_MAX_ATTACHMENT_BYTES)
 
     /**
      * An attachment a scope carries: the frame's cleartext content address (the *ciphertext* hash, the
@@ -54,6 +72,9 @@ object ScopeAttachments {
 
     /** Chunks needed to carry [size] bytes. */
     fun chunkCount(size: Int): Int = (size + ScopeCrypto.ATTACH_CHUNK_BYTES - 1) / ScopeCrypto.ATTACH_CHUNK_BYTES
+
+    /** Chunks needed to carry [size] bytes, for 64-bit attachment sizes (the 6 GiB path). */
+    fun chunkCount(size: Long): Int = ((size + ScopeCrypto.ATTACH_CHUNK_BYTES - 1) / ScopeCrypto.ATTACH_CHUNK_BYTES).toInt()
 
     /**
      * A content address in its byte form. The mesh carries an attachment hash as 64 lowercase hex
@@ -210,18 +231,38 @@ object ScopeAttachments {
     private const val HIGH_BIT = 0x80
 
     /**
-     * A partially-received attachment, held in memory by whoever is fetching it. Deliberately **not**
+     * The common face of an in-progress attachment reassembly, so the fetch loop in [ScopeSync] can
+     * drive either the in-memory [Assembly] (≤ 8 MiB) or the disk-backed [DiskAssembly] (> 8 MiB, up
+     * to 6 GiB) without knowing which one a presence's `total` selected.
+     */
+    interface ChunkAssembly {
+        val total: Int
+
+        /** The indices already in hand, with O(1) `contains` for the pull loop's `wanted` scan. */
+        val held: Set<Int>
+
+        fun put(
+            index: Int,
+            data: ByteArray,
+        ): Boolean
+
+        fun isComplete(): Boolean
+    }
+
+    /**
+     * A partially-received attachment, held in memory by whoever is fetching it. Used only up to
+     * [INLINE_MAX_ATTACHMENT_BYTES]; larger attachments take [DiskAssembly] so a multi-gigabyte file
+     * never allocates a chunk array or a reassembly buffer on the heap. Deliberately **not**
      * persisted: the blob-id set of this plane is derived rather than stored (ADR 019's M3 decision 2)
      * and a partial-chunk table would be the first thing to break that, for a download that a spool's
-     * presence bitmap makes cheap to restart. The cost is honest — a process death mid-transfer refetches
-     * that attachment — and it is bounded by [MAX_CHUNKS] either way.
+     * presence bitmap makes cheap to restart.
      */
     class Assembly(
         val aHash: String,
-        val total: Int,
-    ) {
+        override val total: Int,
+    ) : ChunkAssembly {
         init {
-            require(total in 1..MAX_CHUNKS) { "total $total outside 1..$MAX_CHUNKS" }
+            require(total in 1..INLINE_MAX_CHUNKS) { "total $total outside 1..$INLINE_MAX_CHUNKS (use DiskAssembly)" }
         }
 
         private val chunks = arrayOfNulls<ByteArray>(total)
@@ -231,9 +272,9 @@ object ScopeAttachments {
             private set
 
         /** The indices already in hand. */
-        val held: Set<Int> get() = chunks.indices.filterTo(mutableSetOf()) { chunks[it] != null }
+        override val held: Set<Int> get() = chunks.indices.filterTo(mutableSetOf()) { chunks[it] != null }
 
-        fun isComplete(): Boolean = chunks.all { it != null }
+        override fun isComplete(): Boolean = chunks.all { it != null }
 
         /**
          * Stores [data] at [index]. Returns false — and changes nothing — for an out-of-range or
@@ -241,7 +282,7 @@ object ScopeAttachments {
          * chunk may be short, and admitting a short one anywhere else would silently shift every later
          * offset while still reassembling to a plausible-looking buffer.
          */
-        fun put(
+        override fun put(
             index: Int,
             data: ByteArray,
         ): Boolean {
@@ -269,5 +310,118 @@ object ScopeAttachments {
             }
             return if (sha256Hex(out) == aHash) out else null
         }
+    }
+
+    /**
+     * A partially-received attachment **larger than [INLINE_MAX_ATTACHMENT_BYTES]**, assembled directly
+     * into [workFile] at `index * ATTACH_CHUNK_BYTES` — out-of-order chunks and resumed runs land at
+     * their exact byte offset with constant heap use (one 64 KiB copy buffer). Only the held indices
+     * (a [BitSet], ~16 KiB at the 6 GiB ceiling) live in memory; the bytes never do.
+     *
+     * Like [Assembly], deliberately not persisted across process death — a spool's presence bitmap
+     * makes a restarted download cheap. Callers delete [workFile] via [delete] when abandoning, and
+     * [finishTo] moves the verified bytes to their final home.
+     */
+    class DiskAssembly(
+        val aHash: String,
+        override val total: Int,
+        private val workFile: File,
+    ) : ChunkAssembly {
+        init {
+            require(total in (INLINE_MAX_CHUNKS + 1)..MAX_CHUNKS) { "total $total outside disk range" }
+            require(isValidBlobHash(aHash)) { "malformed attachment hash" }
+            workFile.parentFile?.mkdirs()
+        }
+
+        private val raf = RandomAccessFile(workFile, "rw")
+        private val marks = BitSet(total)
+        private val heldSet =
+            object : AbstractSet<Int>() {
+                override val size: Int get() = marks.cardinality()
+
+                override fun iterator(): MutableIterator<Int> =
+                    object : MutableIterator<Int> {
+                        private var next = marks.nextSetBit(0)
+
+                        override fun hasNext(): Boolean = next >= 0
+
+                        override fun next(): Int {
+                            val current = next
+                            if (current < 0) throw NoSuchElementException()
+                            next = marks.nextSetBit(current + 1)
+                            return current
+                        }
+
+                        override fun remove() = throw UnsupportedOperationException("held is read-only")
+                    }
+
+                override fun contains(element: Int?): Boolean = element != null && element in 0 until total && marks.get(element)
+            }
+
+        /** Plaintext (ciphertext-blob) bytes written so far, for the caller's budget. */
+        var bytes: Long = 0L
+            private set
+
+        override val held: Set<Int> get() = heldSet
+
+        override fun isComplete(): Boolean = marks.cardinality() == total
+
+        /** Same validation as [Assembly.put], plus a positional write to the scratch file. */
+        override fun put(
+            index: Int,
+            data: ByteArray,
+        ): Boolean {
+            if (index !in 0 until total || marks.get(index)) return false
+            if (data.isEmpty() || data.size > ScopeCrypto.ATTACH_CHUNK_BYTES) return false
+            if (index < total - 1 && data.size != ScopeCrypto.ATTACH_CHUNK_BYTES) return false
+            raf.seek(index.toLong() * ScopeCrypto.ATTACH_CHUNK_BYTES)
+            raf.write(data)
+            marks.set(index)
+            bytes += data.size
+            return true
+        }
+
+        /**
+         * Streams the assembled ciphertext into [target] while hashing it; true only when the byte
+         * count agrees with what was put and SHA-256 equals [aHash] — the decisive content-address
+         * check that [Assembly.finish] performs, at constant memory. Deletes [workFile] either way.
+         */
+        fun finishTo(target: File): Boolean {
+            if (!isComplete()) return false
+            var copied = 0L
+            val digest = MessageDigest.getInstance("SHA-256")
+            var ok = false
+            try {
+                raf.seek(0)
+                val buf = ByteArray(64 * 1024)
+                java.io.FileOutputStream(target).use { out ->
+                    while (true) {
+                        val n = raf.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        copied += n
+                    }
+                }
+                ok = copied == bytes && hex(digest.digest()) == aHash
+                return ok
+            } finally {
+                delete()
+                if (!ok) target.delete()
+            }
+        }
+
+        /** Closes the scratch file and removes it — aborted or quarantined downloads call this. */
+        fun delete() {
+            try {
+                raf.close()
+            } catch (_: Exception) {
+                // already closed
+            }
+            workFile.delete()
+        }
+
+        private fun hex(digest: ByteArray): String =
+            digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 }

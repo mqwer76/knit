@@ -55,7 +55,7 @@ object EgressPolicy {
         val host = hostOf(target) ?: return Destination.THIRD_PARTY
         if (isOfficial(host)) return Destination.OFFICIAL
         // VPN（tailnet）内部：回环、私网段、CGNAT（Tailscale 100.64.0.0/10）都算私有通道，允许直连。
-        if (isLoopback(host) || isPrivateIpv4(host)) return Destination.PRIVATE
+        if (isLoopback(host) || isPrivateIpv4(host) || isPrivateIpv6(host)) return Destination.PRIVATE
         return if (host in rules.relayHosts || host in rules.turnHosts) Destination.PRIVATE else Destination.THIRD_PARTY
     }
 
@@ -125,7 +125,20 @@ object EgressPolicy {
     ): Boolean {
         val host = hostOfIce(url) ?: return false
         if (isOfficial(host)) return false
-        return isLoopback(host) || isPrivateIpv4(host) || host in trustedHosts
+        return isLoopback(host) || isPrivateIpv4(host) || isPrivateIpv6(host) || host in trustedHosts
+    }
+
+    /**
+     * VPN/局域网内的 IPv6：回环 `::1`、唯一本地地址 `fc00::/7`（含 Tailscale 的 `fd7a:115c:a1e0::/48`）
+     * 与链路本地 `fe80::/10`。文档前缀 `2001:db8::/32` 与公网 IPv6 不在其中。
+     */
+    fun isPrivateIpv6(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "::1") return true
+        if (!h.contains(':')) return false
+        val first = h.substringBefore(':')
+        val prefix = first.toIntOrNull(16) ?: return false
+        return prefix in 0xfc00..0xfdff || prefix in 0xfe80..0xfebf
     }
 
     /**

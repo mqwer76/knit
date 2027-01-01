@@ -1,6 +1,8 @@
 package app.getknit.knit.mesh.spool
 
 import androidx.annotation.VisibleForTesting
+import app.getknit.knit.data.large.LargeBlobStore
+import app.getknit.knit.data.large.LargeFileSealer
 import app.getknit.knit.fieldlog.FieldEvent
 import app.getknit.knit.fieldlog.FieldRecorder
 import app.getknit.knit.mesh.CarriedFrame
@@ -38,6 +40,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -493,6 +496,10 @@ class ScopeSync(
     // a search for (scope, day, bits) comes out the same on each.
     // A test hands its own miner, to count the mines or fail them.
     private val searches: StampSearches = StampSearches(::mineStamp),
+    // fork B (> 8 MiB attachments): content-addressed disk ciphertext repository. Null leaves the
+    // attachment plane at the upstream 8 MiB in-memory ceiling; when present, attachments past that
+    // are sealed/reassembled on disk and chunked through the same aput/aget protocol (up to 6 GiB).
+    private val largeBlobs: LargeBlobStore? = null,
 ) {
     private val workers = ConcurrentHashMap<String, Worker>()
     private val sealCache = SealCache(SEAL_CACHE_MAX)
@@ -1612,7 +1619,7 @@ class ScopeSync(
 
         // Partially-received attachments, keyed "scopeHex|aHash". In memory by design (§9.5): the
         // plane persists nothing, and the spool's bitmap makes a restarted download cheap to resume.
-        private val assemblies = ConcurrentHashMap<String, ScopeAttachments.Assembly>()
+        private val assemblies = ConcurrentHashMap<String, ScopeAttachments.ChunkAssembly>()
         private val wakeup = Channel<Unit>(Channel.CONFLATED)
 
         // A route change asking for the next dial now rather than at the end of the backoff (see
@@ -3940,8 +3947,11 @@ class ScopeSync(
         ): Boolean {
             if (synchronized(settledAttachments) { aHash in sizeRefused }) return true
             val limit = conn.uploadLimitChunks() ?: return false
-            val size = blobStore.size(aHash) ?: return false
-            return ScopeAttachments.chunkCount(size) > limit
+            blobStore.size(aHash)?.let { size ->
+                if (ScopeAttachments.chunkCount(size) > limit) return true
+            }
+            val large = largeBlobs?.takeIf { it.exists(aHash) }?.path(aHash)?.length()
+            return large != null && ScopeAttachments.chunkCount(large) > limit
         }
 
         /** Settles [aHash] as too large for [conn] ([LocalPass.TOO_LARGE]), for [reopenUploads] to undo. */
@@ -3991,13 +4001,33 @@ class ScopeSync(
             if (!pullChunks(conn, scope, ref, aid, presence, assembly, key)) return false
             if (!assembly.isComplete()) return false
             assemblies.remove(key)
-            // The decisive check: the bytes must hash to the address the frame named.
-            val bytes = assembly.finish()
-            if (bytes == null) {
-                quarantineAttachment(scope, ref.aHash)
-                return true
+            when (assembly) {
+                is ScopeAttachments.Assembly -> {
+                    // The decisive check: the bytes must hash to the address the frame named.
+                    val bytes = assembly.finish()
+                    if (bytes == null) {
+                        quarantineAttachment(scope, ref.aHash)
+                        return true
+                    }
+                    blobStore.save(ref.aHash, ref.mime ?: FALLBACK_MIME, bytes)
+                }
+
+                is ScopeAttachments.DiskAssembly -> {
+                    val store = largeBlobs ?: run {
+                        assembly.delete()
+                        return false
+                    }
+                    val staging = File(store.dir, "${hex(aid)}-${System.nanoTime()}.part")
+                    val ok =
+                        assembly.finishTo(staging) &&
+                            runCatching { store.save(ref.aHash, staging) }.isSuccess
+                    if (!ok) {
+                        staging.delete()
+                        quarantineAttachment(scope, ref.aHash)
+                        return true
+                    }
+                }
             }
-            blobStore.save(ref.aHash, ref.mime ?: FALLBACK_MIME, bytes)
             metrics.onSpoolAttachmentPulled()
             onAttachmentObtained(ref.aHash)
             return true
@@ -4005,19 +4035,38 @@ class ScopeSync(
 
         /**
          * The in-flight buffer for one attachment: the existing one when it still agrees with the spool's
-         * chunk count, else a fresh one. Null when the concurrency cap is reached (try again next round)
-         * or the declared `total` is out of range — a member lying inside the AEAD, so quarantine.
+         * chunk count, else a fresh one — in-memory [ScopeAttachments.Assembly] up to 8 MiB,
+         * [ScopeAttachments.DiskAssembly] beyond it when [largeBlobs] is wired. Null when the concurrency
+         * cap is reached, the declared `total` is out of range (a member lying inside the AEAD, so
+         * quarantine), or a large attachment has no disk store (skip, never quarantine).
          */
         private fun assemblyFor(
             scope: Scope,
             key: String,
             ref: ScopeAttachments.Ref,
             presence: SpoolReply.Presence,
-        ): ScopeAttachments.Assembly? {
+        ): ScopeAttachments.ChunkAssembly? {
             assemblies[key]?.let { held -> if (held.total == presence.total) return held }
             if (assemblies.size >= MAX_ASSEMBLIES && !assemblies.containsKey(key)) return null
-            val fresh = runCatching { ScopeAttachments.Assembly(ref.aHash, presence.total) }.getOrNull()
-            if (fresh == null) quarantineAttachment(scope, ref.aHash) else assemblies[key] = fresh
+            val store = largeBlobs
+            val fresh: ScopeAttachments.ChunkAssembly? =
+                when {
+                    presence.total <= ScopeAttachments.INLINE_MAX_CHUNKS ->
+                        runCatching { ScopeAttachments.Assembly(ref.aHash, presence.total) }.getOrNull()
+
+                    presence.total <= ScopeAttachments.MAX_CHUNKS && store != null -> {
+                        val workDir = File(store.dir, "work").apply { mkdirs() }
+                        val scratch = File(workDir, "${hex(scope.id)}-${System.nanoTime()}.part")
+                        runCatching { ScopeAttachments.DiskAssembly(ref.aHash, presence.total, scratch) }.getOrNull()
+                    }
+
+                    else -> null
+                }
+            if (fresh == null) {
+                if (presence.total > ScopeAttachments.MAX_CHUNKS) quarantineAttachment(scope, ref.aHash)
+            } else {
+                assemblies[key] = fresh
+            }
             return fresh
         }
 
@@ -4029,7 +4078,7 @@ class ScopeSync(
             ref: ScopeAttachments.Ref,
             aid: ByteArray,
             presence: SpoolReply.Presence,
-            assembly: ScopeAttachments.Assembly,
+            assembly: ScopeAttachments.ChunkAssembly,
             key: String,
         ): Boolean {
             val maxAget = (conn.limits?.maxAget ?: DEFAULT_MAX_AGET).coerceAtLeast(1)
@@ -4059,7 +4108,7 @@ class ScopeSync(
         private fun absorb(
             scope: Scope,
             ref: ScopeAttachments.Ref,
-            assembly: ScopeAttachments.Assembly,
+            assembly: ScopeAttachments.ChunkAssembly,
             total: Int,
             chunk: SpoolAchunk,
         ): Boolean {
@@ -4100,9 +4149,25 @@ class ScopeSync(
             val aidHex = hex(aid)
             if (sentAttachments.holds(aidHex)) return true
             if (rateBackoff.waiting(aidHex)) return false
-            val bytes = blobStore.bytes(ref.aHash) ?: return true
-            if (bytes.isEmpty() || bytes.size > ScopeAttachments.MAX_ATTACHMENT_BYTES) return true
-            val total = ScopeAttachments.chunkCount(bytes.size)
+            val inMemory = blobStore.bytes(ref.aHash)
+            // fork B: an attachment past the Room blobs ceiling lives in [largeBlobs] as `iv ‖ ct ‖ tag`,
+            // never as a ByteArray. Its chunk seals come from LargeFileSealer.sealedChunkAt.
+            val largeFile =
+                if (inMemory == null) largeBlobs?.path(ref.aHash)?.takeIf { it.isFile } else null
+            if (inMemory == null && largeFile == null) return true
+            val total =
+                if (inMemory != null) {
+                    if (inMemory.isEmpty() || inMemory.size > ScopeAttachments.INLINE_MAX_ATTACHMENT_BYTES) return true
+                    ScopeAttachments.chunkCount(inMemory.size)
+                } else {
+                    val size = largeFile!!.length()
+                    if (size <= ScopeAttachments.INLINE_MAX_ATTACHMENT_BYTES ||
+                        size > ScopeAttachments.MAX_ATTACHMENT_BYTES
+                    ) {
+                        return true
+                    }
+                    ScopeAttachments.chunkCount(size)
+                }
             // A spool holding a different chunk count for this id is serving another member's
             // disagreement; first write wins there, so adding ours would only collect `conflict`s.
             if (presence.total != 0 && presence.total != total) return true
@@ -4111,7 +4176,7 @@ class ScopeSync(
                 settleTooLarge(conn, scope, ref.aHash)
                 return true
             }
-            return putMissingChunks(conn, scope, ref, aid, aHashBytes, bytes, total, presence)
+            return putMissingChunks(conn, scope, ref, aid, aHashBytes, inMemory, largeFile, total, presence)
         }
 
         /** [pushAttachment]'s upload: the chunks [presence] says this spool lacks, and what the run comes to. */
@@ -4121,7 +4186,8 @@ class ScopeSync(
             ref: ScopeAttachments.Ref,
             aid: ByteArray,
             aHashBytes: ByteArray,
-            bytes: ByteArray,
+            bytes: ByteArray?,
+            largeFile: File?,
             total: Int,
             presence: SpoolReply.Presence,
         ): Boolean {
@@ -4138,7 +4204,7 @@ class ScopeSync(
             // A chunk the relay took twice this hour isn't put again, whatever its `ahave` says.
             val missing = lacking.filterNot { sentChunks.spent(aidHex, it) }
             if (missing.isEmpty() && lacking.isNotEmpty()) return true
-            val run = putChunks(conn, scope, ref, aid, aHashBytes, bytes, total, missing, stamp)
+            val run = putChunks(conn, scope, ref, aid, aHashBytes, bytes, largeFile, total, missing, stamp)
             // The spool's own `size` (S-7.6-31): too large for this relay, whatever we computed. Settled, never a lock, and
             // nothing marked spent (C-7.6-32).
             if (run.end == ChunkPut.TOO_LARGE) {
@@ -4185,15 +4251,24 @@ class ScopeSync(
             ref: ScopeAttachments.Ref,
             aid: ByteArray,
             aHashBytes: ByteArray,
-            bytes: ByteArray,
+            bytes: ByteArray?,
+            largeFile: File?,
             total: Int,
             missing: List<Int>,
             stamp: PowStamp?,
         ): ChunkRun {
+            // One lazy sealer per missing chunk: in-memory for small attachments, random-access on
+            // disk for large ones — only the missing indices are ever read or encrypted.
+            val seal: (Int) -> ByteArray = { index ->
+                if (largeFile != null) {
+                    LargeFileSealer.sealedChunkAt(largeFile, ref.aHash, index, total, scope.keys, scope.id)
+                } else {
+                    ScopeCrypto.sealChunk(scope.keys, scope.id, aHashBytes, index, total, ScopeAttachments.sliceAt(bytes!!, index))
+                }
+            }
             var stored = 0
             for ((sent, index) in missing.withIndex()) {
-                val sealed =
-                    ScopeCrypto.sealChunk(scope.keys, scope.id, aHashBytes, index, total, ScopeAttachments.sliceAt(bytes, index))
+                val sealed = seal(index)
                 when (val put = putOrRetry(conn, scope, aid, index, total, sealed, stamp)) {
                     ChunkPut.STORED -> {
                         // The scope's place is spent at its first stored chunk (the session-set contract §11, revision 157):

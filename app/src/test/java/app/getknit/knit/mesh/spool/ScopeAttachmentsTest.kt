@@ -52,7 +52,9 @@ class ScopeAttachmentsTest {
         assertEquals(1, ScopeAttachments.chunkCount(1))
         assertEquals(1, ScopeAttachments.chunkCount(chunk))
         assertEquals(2, ScopeAttachments.chunkCount(chunk + 1))
-        assertEquals(171, ScopeAttachments.MAX_CHUNKS)
+        assertEquals(171, ScopeAttachments.INLINE_MAX_CHUNKS)
+        assertEquals(131_072, ScopeAttachments.MAX_CHUNKS)
+        assertEquals(131_072, ScopeAttachments.chunkCount(ScopeAttachments.MAX_ATTACHMENT_BYTES))
 
         val (bytes, _) = attachment(chunk + 100)
         val first = ScopeAttachments.sliceAt(bytes, 0)

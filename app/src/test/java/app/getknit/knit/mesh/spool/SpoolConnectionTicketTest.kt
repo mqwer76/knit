@@ -1,6 +1,7 @@
 package app.getknit.knit.mesh.spool
 
 import app.getknit.knit.mesh.spool.SpoolTicketsTest.Companion.ticket
+import app.getknit.knit.net.EgressPolicy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -441,6 +442,10 @@ class SpoolConnectionTicketTest {
     @Test
     fun `a hello's stun list is held to the rule libwebrtc parses and capped at four`() =
         runTest {
+            // fork 路径控制：本例专测 libwebrtc 的 URL 解析与 4 条上限，先把测试域标为可信 ICE。
+            val savedIce = EgressPolicy.trustedIceHosts
+            EgressPolicy.trustedIceHosts = setOf("lab.example")
+            try {
             val link = RecordingLink()
             val conn = plain(link)
             conn.onMessage(
@@ -460,12 +465,16 @@ class SpoolConnectionTicketTest {
                         ),
                 ),
             )
+            // fork 路径控制：私网 IPv4 与可信域留下，文档前缀 [2001:db8::1] 按第三方拒绝。
             assertEquals(
-                listOf("stun:lab.example:3478", "stuns:lab.example:5349", "stun:10.0.2.2", "stun:[2001:db8::1]:3478"),
+                listOf("stun:lab.example:3478", "stuns:lab.example:5349", "stun:10.0.2.2"),
                 conn.stun,
             )
             val none = plain(RecordingLink()).apply { onMessage(serverHello()) }
             assertTrue(none.stun.isEmpty())
             assertFalse(none.ent)
+            } finally {
+                EgressPolicy.trustedIceHosts = savedIce
+            }
         }
 }

@@ -1,13 +1,13 @@
 package app.getknit.knit.mesh.spool
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import app.getknit.knit.data.settings.HomeStore
 import app.getknit.knit.data.settings.SettingsKeys
 import app.getknit.knit.mesh.protocol.ScopeConfigPayload
+import app.getknit.knit.testutil.windowsSafePreferencesDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
@@ -54,7 +54,7 @@ class ScopeConfigIssuerTest {
     }
 
     private fun TestScope.rig(jitterMs: Long = 0L): Rig {
-        val data = PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "settings.preferences_pb") }
+        val data = windowsSafePreferencesDataStore(backgroundScope, File(tmp.root, "settings.preferences_pb"))
         val store = HomeStore(data)
         val winners = MutableStateFlow<Map<String, ScopeConfig>>(emptyMap())
         val groups = MutableStateFlow<List<IssuerGroup>>(emptyList())

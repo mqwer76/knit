@@ -221,6 +221,9 @@ val appModule =
         // The ThumbHashes messages carried (exp/super-upscaler): in memory only, keyed by sender and id.
         single { PreviewThumbs() }
         single { AttachmentStore(androidContext(), get(), get(), get()) }
+        // fork B（5GB 大文件）：内容寻址的磁盘密文仓库（filesDir/large-blobs），与 Room blobs 表分开，
+        // 让 6 GiB 附件既不进内存也不进 SQLite。
+        single { app.getknit.knit.data.large.LargeBlobStore(java.io.File(androidContext().filesDir, "large-blobs")) }
         // Link previews (sender-fetched cards, off by default). The decoded-card store is app-scoped like the
         // blobs it opens; the gate is the one ConnectivityManager user outside the NAN data path; the fetcher
         // is the one place besides the spool dialer that speaks OkHttp, bound to the gate's validated network.

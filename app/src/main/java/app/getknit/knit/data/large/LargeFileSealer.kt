@@ -4,6 +4,7 @@ import app.getknit.knit.data.LargeTransferPolicy
 import app.getknit.knit.mesh.crypto.scope.ScopeCrypto
 import java.io.File
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -219,6 +220,36 @@ class LargeFileSealer(
 
         /** 一次性算清一个明文长度的密文分块数：密文只比明文多 iv + tag。 */
         fun chunkTotalForPlain(plainBytes: Long): Int = chunkTotalOf(plainBytes + AES_IV_BYTES + AES_TAG_BYTES)
+
+        /**
+         * Random-access counterpart of [LargeFileSealer.chunks], for a resumed upload whose missing
+         * chunk indices came from a spool's `ahave` bitmap: reads exactly chunk [index] of the sealed
+         * ciphertext [ctFile] and returns its `sealChunk` blob. No earlier chunks are read or sealed.
+         */
+        fun sealedChunkAt(
+            ctFile: File,
+            aHash: String,
+            index: Int,
+            total: Int,
+            keys: ScopeCrypto.SealKeys,
+            scopeId: ByteArray,
+        ): ByteArray {
+            require(total in 1..app.getknit.knit.mesh.spool.ScopeAttachments.MAX_CHUNKS) { "total $total outside 1..MAX_CHUNKS" }
+            require(index in 0 until total) { "index $index outside 0 until $total" }
+            val remainder = (ctFile.length() % WIRE_CHUNK_BYTES).toInt()
+            val want = if (index == total - 1) if (remainder == 0) WIRE_CHUNK_BYTES else remainder else WIRE_CHUNK_BYTES
+            val data = ByteArray(want)
+            RandomAccessFile(ctFile, "r").use { raf ->
+                raf.seek(index.toLong() * WIRE_CHUNK_BYTES)
+                var filled = 0
+                while (filled < want) {
+                    val n = raf.read(data, filled, want - filled)
+                    if (n < 0) throw IllegalStateException("ciphertext file truncated at chunk $index")
+                    filled += n
+                }
+            }
+            return ScopeCrypto.sealChunk(keys, scopeId, hashBytes(aHash), index, total, data)
+        }
 
         private fun lastChunkDataBytes(manifest: Manifest): Int {
             val remainder = (manifest.sealedBytes % WIRE_CHUNK_BYTES).toInt()

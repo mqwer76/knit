@@ -90,5 +90,11 @@ class EgressPolicyTest {
         assertFalse(EgressPolicy.allowsIceUrl(null, trusted))
         assertEquals("my-relay.tail1234.ts.net", EgressPolicy.hostOfIce("turns:my-relay.tail1234.ts.net:5349?transport=tcp"))
         assertEquals("fd7a:115c:a1e0::2", EgressPolicy.hostOfIce("stun:[fd7a:115c:a1e0::2]:3478"))
+        // Tailscale IPv6 ULA 属于 VPN 内部，允许直连/ICE；文档前缀与公网 IPv6 拒绝。
+        assertTrue(EgressPolicy.isPrivateIpv6("fd7a:115c:a1e0::1"))
+        assertTrue(EgressPolicy.allows("https://[fd7a:115c:a1e0::1]:9470", rules))
+        assertTrue(EgressPolicy.allowsIceUrl("stun:[fd7a:115c:a1e0::2]:3478", emptySet()))
+        assertFalse(EgressPolicy.isPrivateIpv6("2001:db8::1"))
+        assertFalse(EgressPolicy.allowsIceUrl("stun:[2001:db8::1]:3478", trusted))
     }
 }

@@ -1,7 +1,7 @@
 package app.getknit.knit.mesh.spool
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import app.getknit.knit.data.settings.HomeStore
+import app.getknit.knit.testutil.windowsSafePreferencesDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -26,7 +26,7 @@ class HomeRefresherTest {
     private var now = 1_800_000_000_000L
 
     private fun TestScope.homes() =
-        HomeStore(PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "settings.preferences_pb") })
+        HomeStore(windowsSafePreferencesDataStore(backgroundScope, File(tmp.root, "settings.preferences_pb")))
 
     private val planeOn = MutableStateFlow(true)
     private var online = true

@@ -334,7 +334,7 @@ class SpoolRecordsTest {
         assertEquals(false, plain.limits!!.attachments)
         assertNull(plain.limits.maxAget)
         assertEquals(true, attaching.limits!!.attachments)
-        assertEquals(16_777_216, attaching.limits.maxAttachBytes)
+        assertEquals(16_777_216L, attaching.limits.maxAttachBytes)
         assertEquals(49_221, attaching.limits.maxAChunk)
         assertEquals(32, attaching.limits.maxAget)
         // The v1 hello's bytes must not have moved: the three fields are nullable and defaults are omitted.
