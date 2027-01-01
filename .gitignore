@@ -58,3 +58,6 @@ __pycache__/
 # only what is new.
 .qodana/
 
+
+# fork: local build log (build-apk.cmd)
+build-user.log
