@@ -94,6 +94,11 @@ class SttModelStore(
 
     /** Fetches the model from its host; false (with the reason in [state]) when there is no route to fetch it over. */
     fun download(): Boolean {
+        // fork: 路径控制——禁止从官方模型站（getknit.app/models）下载。
+        if (app.getknit.knit.net.EgressPolicy.isOfficial("https://getknit.app/models/")) {
+            _state.value = SttModelState.Failed("path-control")
+            return false
+        }
         val network = gate.currentNetwork()
         if (network == null) {
             _state.value = SttModelState.Failed(context.getString(R.string.stt_no_internet))

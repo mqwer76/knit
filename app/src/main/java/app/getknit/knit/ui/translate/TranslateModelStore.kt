@@ -172,6 +172,11 @@ class TranslateModelStore(
 
     /** Fetches [direction]'s model; false (with the reason in its state) when there is no route to fetch it over. */
     fun download(direction: TranslateDirection): Boolean {
+        // fork: 路径控制——禁止从官方模型站（getknit.app/models）下载。
+        if (app.getknit.knit.net.EgressPolicy.isOfficial("https://getknit.app/models/")) {
+            slot(direction).state.value = SttModelState.Failed("path-control")
+            return false
+        }
         val network = gate.currentNetwork()
         if (network == null) {
             slot(direction).state.value = SttModelState.Failed(context.getString(R.string.translate_no_internet))

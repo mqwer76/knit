@@ -25,7 +25,13 @@ object StunServers {
     }
 
     /** [urls] in order, without the ones [accepts] refuses or repeats, capped at [MAX]. */
-    fun pick(urls: Iterable<String>): List<String> = urls.filter(::accepts).distinct().take(MAX)
+    /** fork: 路径控制——过滤掉官方域名与不可信公网 STUN，只留私网 IP/可信中继域名。 */
+    fun pick(urls: Iterable<String>): List<String> =
+        urls
+            .filter(::accepts)
+            .filter { app.getknit.knit.net.EgressPolicy.allowsIceUrl(it) }
+            .distinct()
+            .take(MAX)
 
     private const val MAX_PORT = 65_535
 }

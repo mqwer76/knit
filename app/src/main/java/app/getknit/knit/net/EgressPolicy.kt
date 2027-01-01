@@ -92,6 +92,43 @@ object EgressPolicy {
     private fun isLoopback(host: String): Boolean = host == "localhost" || host == "127.0.0.1" || host == "::1"
 
     /**
+     * 由中继配置（spool 主机名）注入的可信 ICE 域名：只有这些域名 + 私网 IP + 回环的 TURN/STUN 才被采用。
+     * 官方域名始终拒绝；公网第三方 TURN/STUN（如 stun.l.google.com）因不在可信集合内被过滤。
+     */
+    @Volatile
+    var trustedIceHosts: Set<String> = emptySet()
+
+    /** 从 ICE URL（`stun:`/`stuns:`/`turn:`/`turns:host:port?transport=...`）取出主机名；解析失败返回 null。 */
+    fun hostOfIce(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        var s = url.trim().lowercase()
+        val colon = s.indexOf(':')
+        if (colon >= 0) s = s.substring(colon + 1)
+        val end = s.indexOfFirst { it == '?' || it == '/' }
+        if (end >= 0) s = s.substring(0, end)
+        if (s.startsWith("[")) {
+            val close = s.indexOf(']')
+            return if (close > 1) s.substring(1, close) else null
+        }
+        if (s.count { it == ':' } == 1) s = s.substringBefore(':')
+        s = s.trimEnd('.')
+        return s.ifEmpty { null }
+    }
+
+    /**
+     * 是否允许该 ICE（TURN/STUN）URL：官方域一律拒绝；允许回环/私网 IP/可信中继域名（[trustedHosts]）。
+     * 默认拒绝：第三方公网 STUN/TURN 不在可信集合内会被丢弃。
+     */
+    fun allowsIceUrl(
+        url: String?,
+        trustedHosts: Set<String> = trustedIceHosts,
+    ): Boolean {
+        val host = hostOfIce(url) ?: return false
+        if (isOfficial(host)) return false
+        return isLoopback(host) || isPrivateIpv4(host) || host in trustedHosts
+    }
+
+    /**
      * 私网 IPv4（含 VPN/tailnet 的 CGNAT 段 100.64.0.0/10）：10/8、172.16/12、192.168/16、127/8、169.254/16、100.64/10。
      * 这些地址只在 VPN/局域网内可达，不能在公网路由。
      */

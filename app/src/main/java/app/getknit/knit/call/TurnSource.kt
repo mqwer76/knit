@@ -112,7 +112,12 @@ class TurnServer(
             asked: Int,
         ): TurnServer? {
             if (!TurnUrls.credentialOk(user) || !TurnUrls.credentialOk(pass)) return null
-            val usable = urls.filter(TurnUrls::accepts).take(MAX_SPOOL_URLS)
+            // fork: 路径控制——只采用可信中继域名（spool 主机）/私网 IP 的 TURN；官方域名与第三方公网 TURN 丢弃。
+            app.getknit.knit.net.EgressPolicy.trustedIceHosts = spoolHosts.toSet()
+            val trusted = spoolHosts.toSet()
+            val usable =
+                urls.filter { TurnUrls.accepts(it) && app.getknit.knit.net.EgressPolicy.allowsIceUrl(it, trusted) }
+                    .take(MAX_SPOOL_URLS)
             return if (usable.isEmpty()) null else TurnServer(usable, user, pass, spoolHosts, asked)
         }
     }
