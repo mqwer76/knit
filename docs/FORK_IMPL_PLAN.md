@@ -74,3 +74,40 @@
 
 每步要求：strings（en + zh-rCN）、测试、`wechat-fork` 提交推送、APK 构建验证。
 注：改动前应按仓库规范用 `scripts/adr.py` 建 ADR（需在带 Python 的环境执行）。
+
+## 8. 三层配套：App + 自有中继 + 电脑端
+
+新能力不是 App 单方面能完成的：必须 **自有中继（knit-spool fork：`mqwer76/knit-spool`，AGPL-3.0-or-later）配合**，
+并且 **电脑端（PC）也要覆盖**，三端共用同一私有通道（`EgressPolicy` 只放行私有域名）。
+
+### 8.1 中继侧（knit-spool，仅自有部署）
+
+| 支持项 | 现在 | 要做的 |
+|---|---|---|
+| 大附件配额 | `SPOOL_MAX_ATTACH_BYTES=128 MiB` | 部署配置提到 **≥5 GiB**（配置项，不改 spool 报文协议） |
+| 存储水位 | `SPOOL_MAX_BYTES=512 MiB` | 至少 `6 GiB+`（否则 5GB 上传会被水位顶掉/驱逐旧 scope） |
+| 分块上限 | 沿用现有 ScopeAttachments 分块 | 核对单 scope 分块总数/单块上限能否覆盖 5GiB；不足则在 **knit-spool fork 里加法放宽**（不改既有 wire 语义） |
+| 路径控制配合 | Caddy 只开 `/spool/v1 /healthz /source` | 保持；**不向官方公共目录（hosted.getknit.app）登记**；`/source` 保留版本与许可声明 |
+| 通话 | 自建 pion TURN（udp/3478 + tls/5349，REST 密钥） | 继续由中继提供 TURN；视频通话沿用同一 TURN 与 TTL/TURN_SECRET |
+| 许可 | AGPL-3.0-or-later | fork 公开源码即满足 AGPL §13（网络服务须提供对应源）；改动走分支，不破坏上游协议 |
+
+### 8.2 电脑端（PC 客户端）
+
+PC 端定位为 **"中继在线客户端"**：不需要 Wi-Fi Aware / BLE 电台，直连自有 `wss://<私有域名>/spool/v1`，
+复用 `protocol/` 与 crypto 的 Kotlin 实现，同 scope 与手机互通；同样受 `EgressPolicy` 约束（只允许私有域名）。
+
+- **PC 承担的能力**：大文件收发（磁盘流式分块、直落盘，无 8 MiB 内存限制）；长视频自动压缩
+  （ffmpeg/硬件编码，阈值同 App：≥2GB 自动压）；1:1 视频通话的桌面端渲染与摄像头采集。
+- **第一步（P0）**：中继在线文字/文件互通 + 5GB 大文件传输；**P1**：长视频压缩与视频通话桌面端。
+- **交付形态**：`knit-pc/` 独立仓库（或 fork 的 `desktop/` 分支），Compose Desktop 或轻量 JVM 客户端；
+  许可与主 fork 一致（GPL-3.0-or-later）。
+
+### 8.3 三端责任矩阵
+
+| 能力 | App | 自有中继（knit-spool fork） | PC 客户端 |
+|---|---|---|---|
+| 5GB 文件 | 流式分块上传 | 配额 ≥5GiB + 水位/分块上限 | 磁盘流式，直落盘 |
+| ≤1h 视频自动压缩 | Media3 硬编 → 文件 muxer | 配额 | ffmpeg / 硬件编码 |
+| 视频通话 30/45/60fps | 视频轨 + 帧率阶梯 + AEC/NS | TURN 中继 | 桌面渲染 + 摄像头 |
+| 通信路径控制 | `EgressPolicy` 白名单 | 仅私有 Caddy，不登记公共目录 | 同策略 |
+| 应急开关 | 设置默认关 + 清晰提示 | `SPOOL_*` 配置开关 | 同上 |
