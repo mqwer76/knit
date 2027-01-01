@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.exifinterface.media.ExifInterface
 import app.getknit.knit.data.image.ThumbFrom
+import app.getknit.knit.data.large.LargeAttachmentIngest
 import app.getknit.knit.data.video.TranscodeResult
 import app.getknit.knit.data.video.VideoEncodePolicy
 import app.getknit.knit.data.video.VideoEncoder
@@ -72,6 +73,8 @@ class AttachmentStore(
     private val imageScreening: ImageScreeningService,
     private val identities: AttachmentIdentities,
     private val videos: VideoEncoder = VideoTranscoder(context),
+    // fork B4: > 8 MiB 文件走磁盘流式封装；null 时维持上游 8 MiB 拒绝行为。
+    private val largeIngest: app.getknit.knit.data.large.LargeAttachmentIngest? = null,
 ) {
     /**
      * The result of ingesting a picked/keyboard/captured image or a recorded voice note: its content [hash]
@@ -455,6 +458,71 @@ class AttachmentStore(
             }
             val bytes = readBounded(uri) ?: return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
             storeFile(bytes, name, declared, screen)
+        }
+
+    /**
+     * fork B4：超过 [MAX_BYTES] 的单个文件（≤ 6 GiB）走磁盘流式封装，不读进内存、不进 Room blobs。
+     * 先复用 [ingestFile] 的三道前置拒绝（安装包、虚报大小、图片签名）：图片即使变大也必须回到
+     * 图片管线缩放与筛查，不能借大文件通道绕过审核。进度回调 (已读明文字节, 6 GiB 上限)。
+     */
+    /** The provider's advisory byte length of [uri], or null when unknown — used by the composer to pick the path. */
+    fun advertisedFileSize(uri: Uri): Long? = advertisedSize(uri)
+
+    suspend fun ingestLargeFile(
+        uri: Uri,
+        onProgress: (done: Long, ceiling: Long) -> Unit = { _, _ -> },
+    ): IngestResult =
+        withContext(Dispatchers.IO) {
+            val ingest = largeIngest ?: return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            val name = AttachmentName.sanitize(displayName(uri))
+            val declared = context.contentResolver.getType(uri)
+            if (FileTypes.isInstallable(declared, name)) {
+                return@withContext IngestResult.Failed(IngestResult.Reason.Installable)
+            }
+            val advertised = advertisedSize(uri)
+            if (advertised != null && advertised > LargeTransferPolicy.MAX_FILE_BYTES) {
+                return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            }
+            // 只读文件头几个字节辨图片签名，不把整个文件拉进内存
+            val head =
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buf = ByteArray(HEAD_BYTES)
+                    var filled = 0
+                    while (filled < buf.size) {
+                        val n = stream.read(buf, filled, buf.size - filled)
+                        if (n < 0) break
+                        filled += n
+                    }
+                    buf.copyOf(filled)
+                }
+            if (head != null && FileTypes.imageMimeOf(head) != null) {
+                return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            }
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return@withContext IngestResult.Failed(IngestResult.Reason.Unreadable)
+            when (val result = ingest.ingest(stream, name, declared, onProgress)) {
+                is LargeAttachmentIngest.Result.Ok -> {
+                    val d = result.descriptor
+                    IngestResult.Success(
+                        Ingested(
+                            hash = d.aHash, // 线上 attachmentHash（密文哈希），与内存路径的明文 hash 语义不同
+                            mime = d.mime,
+                            name = d.name,
+                            sizeBytes = 0,
+                            large = d,
+                        ),
+                        flagged = false,
+                    )
+                }
+
+                is LargeAttachmentIngest.Result.Refused ->
+                    IngestResult.Failed(
+                        when (result.reason) {
+                            LargeAttachmentIngest.Reason.TooLarge -> IngestResult.Reason.TooLarge
+                            else -> IngestResult.Reason.Unreadable
+                        },
+                    )
+            }
         }
 
     /**

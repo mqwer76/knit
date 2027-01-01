@@ -31,6 +31,7 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import java.io.File
 import kotlin.math.roundToInt
 
 /** The seam `AttachmentStore` encodes a picked video through: [VideoTranscoder] on a phone, a fake in a JVM test. */
@@ -119,6 +120,53 @@ class VideoTranscoder(
         return VideoEncoderChoice.choose(hevc, h264)
     }
 
+    /**
+     * fork C2: 长视频（≥2 GiB / ≤1 h）的文件输出转码——按 [LongVideoPolicy.Plan] 的档位把 [uri]
+     * 硬件编码到 [outputFile]，进度 0..1，取消即取消 Transformer 并删掉输出。
+     * 与短视频 [transcode] 的最大差别：走 Media3 默认文件 muxer，不经 [MemoryMp4Muxer] 的 8 MiB 内存上限，
+     * 因此一小时的片子只占磁盘、不占堆。HEVC 优先（[candidates] 探测到时），H.264 兜底。
+     */
+    suspend fun transcodeToFile(
+        uri: Uri,
+        plan: LongVideoPolicy.Plan,
+        outputFile: File,
+        onProgress: (Float) -> Unit,
+    ): File? {
+        val source = probe(uri) ?: return null
+        val choice = encoderChoice()
+        val useHevc = plan.targetMime == VideoEncodePolicy.MIME_HEVC && choice?.mime == VideoEncodePolicy.MIME_HEVC
+        val encodePlan =
+            VideoEncodePlan(
+                videoMime = if (useHevc) VideoEncodePolicy.MIME_HEVC else VideoEncodePolicy.MIME_H264,
+                shortSide = plan.shortSide,
+                maxFrameRate = plan.maxFrameRate,
+                videoBitrate = plan.videoBitrate,
+                audioBitrate = plan.audioBitrate,
+                clipEndMs = null, // 1 h 以内整段压，不静默截断
+                bitrateMode = BitrateMode.VBR,
+                attempt = 0,
+            )
+        outputFile.parentFile?.mkdirs()
+        outputFile.delete()
+        val pass =
+            export(
+                uri = uri,
+                plan = encodePlan,
+                choice = null, // Media3 默认编码器选择即硬件优先；避免短视频的 CBR 模式设备名单限制
+                hdrMode = HDR_MODES.first(),
+                hasAudio = source.hasAudio && plan.audioBitrate > 0,
+                onProgress = onProgress,
+                outputFile = outputFile,
+            )
+        return when (pass) {
+            is ExportOutcome.FileDone -> outputFile.takeIf { it.isFile && it.length() > 0 }
+            else -> {
+                outputFile.delete()
+                null
+            }
+        }
+    }
+
     /** Re-encodes [uri], reporting progress in 0..1 through [onProgress] (on the encode's own thread). */
     override suspend fun transcode(
         uri: Uri,
@@ -190,6 +238,11 @@ class VideoTranscoder(
             val bytes: ByteArray,
         ) : ExportOutcome
 
+        /** fork C2: 文件输出模式的完成结果，只有长度，不把字节读进内存。 */
+        class FileDone(
+            val sizeBytes: Long,
+        ) : ExportOutcome
+
         /** The output ran past [OUTPUT_MAX_BYTES] [writtenUs] into the clip: too big, not broken. */
         class Overflow(
             val writtenUs: Long,
@@ -207,10 +260,12 @@ class VideoTranscoder(
         hdrMode: Int,
         hasAudio: Boolean,
         onProgress: (Float) -> Unit,
+        outputFile: File? = null,
     ): ExportOutcome {
         val thread = HandlerThread("knit-video-encode").apply { start() }
         val handler = Handler(thread.looper)
-        val muxers = MemoryMp4Muxer.Factory(OUTPUT_MAX_BYTES)
+        // 短视频仍用 8 MiB 内存 muxer；长视频文件模式用 Media3 默认文件 muxer，跳过内存上限。
+        val muxers: MemoryMp4Muxer.Factory? = if (outputFile == null) MemoryMp4Muxer.Factory(OUTPUT_MAX_BYTES) else null
         return try {
             suspendCancellableCoroutine { cont ->
                 var transformer: Transformer? = null
@@ -238,8 +293,15 @@ class VideoTranscoder(
                                     "${exportResult.averageVideoBitrate} b/s, ${exportResult.audioEncoderName} " +
                                     "${exportResult.averageAudioBitrate} b/s, ${exportResult.videoFrameCount} frames",
                             )
-                            val bytes = muxers.bytes()
-                            cont.resume(if (bytes == null) ExportOutcome.Error(NO_OUTPUT) else ExportOutcome.Done(bytes))
+                            val outcome =
+                                if (muxers != null) {
+                                    val bytes = muxers.bytes()
+                                    if (bytes == null) ExportOutcome.Error(NO_OUTPUT) else ExportOutcome.Done(bytes)
+                                } else {
+                                    val size = outputFile?.length() ?: 0L
+                                    if (size <= 0L) ExportOutcome.Error(NO_OUTPUT) else ExportOutcome.FileDone(size)
+                                }
+                            cont.resume(outcome)
                         }
 
                         override fun onError(
@@ -258,7 +320,7 @@ class VideoTranscoder(
                                     "${plan.videoBitrate} b/s, ${plan.bitrateMode}): ${exportException.message}; $causes",
                             )
                             val outcome =
-                                if (muxers.overflowed()) {
+                                if (muxers?.overflowed() == true) {
                                     ExportOutcome.Overflow(muxers.writtenUs())
                                 } else {
                                     ExportOutcome.Error(exportException.errorCode)
@@ -270,10 +332,15 @@ class VideoTranscoder(
                     if (!cont.isActive) return@post
                     val built = buildTransformer(plan, choice, muxers, listener, thread)
                     transformer = built
-                    built.start(composition(uri, plan, hdrMode, hasAudio), UNUSED_OUTPUT_PATH)
+                    built.start(composition(uri, plan, hdrMode, hasAudio), outputFile?.absolutePath ?: UNUSED_OUTPUT_PATH)
                     handler.post(poll)
                 }
-                cont.invokeOnCancellation { handler.post { transformer?.cancel() } }
+                cont.invokeOnCancellation {
+                    handler.post {
+                        transformer?.cancel()
+                        outputFile?.delete()
+                    }
+                }
             }
         } finally {
             thread.quitSafely()
@@ -288,7 +355,7 @@ class VideoTranscoder(
     private fun buildTransformer(
         plan: VideoEncodePlan,
         choice: EncoderChoice?,
-        muxers: MemoryMp4Muxer.Factory,
+        muxers: MemoryMp4Muxer.Factory?,
         listener: Transformer.Listener,
         thread: HandlerThread,
     ): Transformer {
@@ -325,7 +392,7 @@ class VideoTranscoder(
             .setVideoMimeType(plan.videoMime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoders)
-            .setMuxerFactory(muxers)
+            .apply { if (muxers != null) setMuxerFactory(muxers) }
             .addListener(listener)
             .build()
     }

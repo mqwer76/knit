@@ -4810,13 +4810,29 @@ class ChatViewModel(
         }
     }
 
-    /** [attachFile]'s refusals and ingest, the bytes sent as they are. */
+    /** [attachFile]'s refusals and ingest, the bytes sent as they are; > 8 MiB takes the disk stream path. */
     private suspend fun attachAsFile(uri: Uri) {
         refusalForFile()?.let {
             _events.tryEmit(it)
             return
         }
-        stage(attachments.ingestFile(uri, screen = isRoom), notifyFailure = true)
+        // fork B4: 超过内存上限的文件流式加密落盘，进度复用编码进度条；≤ 8 MiB 行为完全不变。
+        val advertised = attachments.advertisedFileSize(uri)
+        if (advertised != null && advertised > app.getknit.knit.data.LargeTransferPolicy.INLINE_LIMIT_BYTES) {
+            _videoEncoding.value = 0f
+            try {
+                stage(
+                    attachments.ingestLargeFile(uri) { done, ceiling ->
+                        _videoEncoding.value = (done.toFloat() / ceiling.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    },
+                    notifyFailure = true,
+                )
+            } finally {
+                _videoEncoding.value = null
+            }
+        } else {
+            stage(attachments.ingestFile(uri, screen = isRoom), notifyFailure = true)
+        }
     }
 
     // --- direct file transfer (transfer/TransferManager) ---
@@ -5211,8 +5227,9 @@ class ChatViewModel(
             is AttachmentStore.IngestResult.Success -> {
                 val refusal = refusalOf(result)
                 if (refusal != null) {
-                    // Nothing unsent is kept: the staged blob goes with the refusal.
-                    blobs.deleteIfUnreferenced(result.ingested.hash)
+                    // Nothing unsent is kept: the staged blob goes with the refusal. A large file's
+                    // ciphertext lives in LargeBlobStore (content-addressed, no Room row to drop).
+                    if (result.ingested.large == null) blobs.deleteIfUnreferenced(result.ingested.hash)
                     _events.tryEmit(refusal)
                 } else if (_pendingAlbum.value.isNotEmpty() && result.ingested.joinsAlbum()) {
                     // A picture attached while an album is staged (a paste, the keyboard, a share) joins it (ADR 2026-12.tpnz).
