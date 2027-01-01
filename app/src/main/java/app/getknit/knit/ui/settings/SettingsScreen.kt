@@ -369,6 +369,23 @@ internal fun SettingsScreenContent(
             }
 
             // What this phone shows to whoever holds it, who can reach you, and the backup that carries what it keeps.
+            // fork 路径控制与应急开关：私有通道策略始终生效，应急开关默认关闭且界面不提供开启。
+            SettingsSection(stringResource(R.string.settings_section_private_channel))
+            ToggleRow(
+                title = stringResource(R.string.settings_path_control_title),
+                subtitle = stringResource(R.string.settings_path_control_body),
+                enabled = true,
+                onToggle = {},
+                modifier = Modifier.testTag("settings_path_control"),
+            )
+            ToggleRow(
+                title = stringResource(R.string.settings_emergency_title),
+                subtitle = stringResource(R.string.settings_emergency_body),
+                enabled = false,
+                onToggle = {},
+                modifier = Modifier.testTag("settings_emergency_override"),
+            )
+
             SettingsSection(stringResource(R.string.settings_section_privacy))
             ToggleRow(
                 title = stringResource(R.string.settings_secure_screens_title),

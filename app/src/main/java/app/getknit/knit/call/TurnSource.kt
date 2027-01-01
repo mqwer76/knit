@@ -113,8 +113,12 @@ class TurnServer(
         ): TurnServer? {
             if (!TurnUrls.credentialOk(user) || !TurnUrls.credentialOk(pass)) return null
             // fork: 路径控制——只采用可信中继域名（spool 主机）/私网 IP 的 TURN；官方域名与第三方公网 TURN 丢弃。
-            app.getknit.knit.net.EgressPolicy.trustedIceHosts = spoolHosts.toSet()
-            val trusted = spoolHosts.toSet()
+            // 只把这份凭证的 spoolHosts 用于本次判定，不改写全局 trustedIceHosts，
+            // 否则一个中继的凭证会抹掉其他私有中继的可信集合。
+            val trusted =
+                spoolHosts.mapTo(mutableSetOf()) {
+                    app.getknit.knit.net.EgressPolicy.hostOfIce("turn:$it") ?: it
+                }
             val usable =
                 urls.filter { TurnUrls.accepts(it) && app.getknit.knit.net.EgressPolicy.allowsIceUrl(it, trusted) }
                     .take(MAX_SPOOL_URLS)

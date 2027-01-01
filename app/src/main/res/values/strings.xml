@@ -376,6 +376,11 @@
     <string name="chat_video_compress_now">Compress and send</string>
     <string name="chat_video_compress_saver">Battery saver (480p)</string>
     <string name="chat_video_compress_later">Not now</string>
+    <string name="settings_section_private_channel">Private channel</string>
+    <string name="settings_path_control_title">Private channels only</string>
+    <string name="settings_path_control_body">Official Knit servers and all third-party servers are blocked. Only your private relay / tailnet and VPN-internal peers are reachable.</string>
+    <string name="settings_emergency_title">Emergency override</string>
+    <string name="settings_emergency_body">Off by default and not recommended. Turning it on would allow connections outside your private channel and expose traffic to third parties. Debug builds only.</string>
     <string name="chat_video_unreadable">Couldn\'t read that video</string>
     <string name="chat_video_text_only">Videos can\'t be sent here</string>
     <string name="chat_video_play">Play video, %1$s</string>

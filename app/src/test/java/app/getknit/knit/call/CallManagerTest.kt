@@ -6,6 +6,7 @@ import app.getknit.knit.fieldlog.FieldEvent
 import app.getknit.knit.fieldlog.FieldRecorder
 import app.getknit.knit.mesh.protocol.CallPayload
 import app.getknit.knit.mesh.protocol.DirectInvite
+import app.getknit.knit.net.EgressPolicy
 import app.getknit.knit.transfer.DirectChannels
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -19,12 +20,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.util.Base64
 import java.util.Collections
@@ -37,6 +40,19 @@ import java.util.Collections
 @OptIn(ExperimentalCoroutinesApi::class)
 @Suppress("LargeClass") // one call's whole contract over one two-sided harness, its direct leg included; splitting would scatter it
 class CallManagerTest {
+    private var savedIce: Set<String> = emptySet()
+
+    @Before
+    fun trustFixtureIceHosts() {
+        savedIce = EgressPolicy.trustedIceHosts
+        EgressPolicy.trustedIceHosts = TEST_ICE_HOSTS
+    }
+
+    @After
+    fun restoreIceHosts() {
+        EgressPolicy.trustedIceHosts = savedIce
+    }
+
     private class FakeSession(
         val servers: List<TurnServer>,
         val relay: Boolean,

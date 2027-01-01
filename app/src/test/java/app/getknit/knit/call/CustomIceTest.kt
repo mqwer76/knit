@@ -1,13 +1,29 @@
 package app.getknit.knit.call
 
+import app.getknit.knit.net.EgressPolicy
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /** §3.14 (ADR 2026-10.mr88): what an own server may be, and that a call only ever sees a valid one. */
 class CustomIceTest {
+    private var savedIce: Set<String> = emptySet()
+
+    @Before
+    fun trustFixtureIceHosts() {
+        savedIce = EgressPolicy.trustedIceHosts
+        EgressPolicy.trustedIceHosts = TEST_ICE_HOSTS
+    }
+
+    @After
+    fun restoreIceHosts() {
+        EgressPolicy.trustedIceHosts = savedIce
+    }
+
     @Test
     fun turnUrlsTakeTheShapesLibwebrtcTakes() {
         listOf(
@@ -56,7 +72,10 @@ class CustomIceTest {
         assertEquals("turn.example.org:3478", kept.entry)
 
         val many = (1..20).map { "turn:t$it.example.org:3478" }
-        assertEquals(TurnServer.MAX_SPOOL_URLS, TurnServer.fromSpool(many, "u", "p", emptyList(), 0)?.urls?.size)
+        // fork 路径控制：这 20 条公网测试 TURN 必须属于可信中继主机才会被考虑。
+        val manyHosts = many.mapNotNull { EgressPolicy.hostOfIce(it) }
+        assertEquals(TurnServer.MAX_SPOOL_URLS, TurnServer.fromSpool(many, "u", "p", manyHosts, 0)?.urls?.size)
+        assertNull("no trusted spool hosts, no third-party TURN", TurnServer.fromSpool(many, "u", "p", emptyList(), 0))
         assertNull("no URL left", TurnServer.fromSpool(listOf("turn:bad host"), "u", "p", emptyList(), 0))
         assertNull("no username", TurnServer.fromSpool(listOf(good), "", "p", emptyList(), 0))
         assertNull("a control character", TurnServer.fromSpool(listOf(good), "u", "p\u0000", emptyList(), 0))
