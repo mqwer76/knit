@@ -22,6 +22,8 @@ class AndroidPublicSpoolDirectory(
 ) : PublicSpoolSource {
     override suspend fun fetch(): DirectoryRead =
         withContext(Dispatchers.IO) {
+            // fork: 路径控制——官方公共中继目录在严格模式下禁用（不连 hosted.getknit.app）。
+            if (EgressPolicy.isOfficial(URL)) return@withContext DirectoryRead.Failed("path-control")
             val network = gate.currentNetwork() ?: return@withContext DirectoryRead.Failed("offline")
             try {
                 val connection = network.openConnection(URI(URL).toURL()) as HttpsURLConnection

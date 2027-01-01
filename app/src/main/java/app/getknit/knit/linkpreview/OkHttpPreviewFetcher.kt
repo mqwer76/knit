@@ -42,6 +42,8 @@ class OkHttpPreviewFetcher(
     private val hopPolicy: (String) -> String? = LinkPreviewPolicy::normalize,
 ) : PreviewFetcher {
     override suspend fun fetchPage(url: String): PageFetch {
+        // fork: 路径控制——严格模式禁用链接预览抓取（不向任何第三方发请求）。
+        return PageFetch.Failed("path-control")
         val client = clientFor() ?: return PageFetch.Offline
         return withContext(Dispatchers.IO) {
             when (val hop = walk(client, url, ACCEPT_PAGE, MAX_PAGE_HOPS, MAX_HTML_BYTES, hardCap = false, ::acceptsPage)) {
@@ -56,6 +58,8 @@ class OkHttpPreviewFetcher(
     }
 
     override suspend fun fetchImage(url: String): ImageFetch {
+        // fork: 路径控制——严格模式禁用链接预览抓取（不向任何第三方发请求）。
+        return ImageFetch.Failed("path-control")
         val client = clientFor() ?: return ImageFetch.Offline
         return withContext(Dispatchers.IO) {
             when (val hop = walk(client, url, ACCEPT_IMAGE, MAX_IMAGE_HOPS, MAX_IMAGE_BYTES, hardCap = true, ::acceptsImage)) {

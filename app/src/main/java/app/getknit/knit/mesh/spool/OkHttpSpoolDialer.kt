@@ -36,6 +36,11 @@ class OkHttpSpoolDialer(
     ) : this(allowCleartext, clientFor = { client })
 
     override suspend fun dial(url: String): SpoolSocket? {
+        // fork: 路径控制——官方 Knit 域名一律拒绝（只允许用户配置的私有中继/私网地址）。
+        if (app.getknit.knit.net.EgressPolicy.isOfficial(url)) {
+            Log.w(TAG, "refusing spool url (official host blocked by path control): ${SpoolUrl.redact(url)}")
+            return null
+        }
         if (!SpoolUrl.isAcceptable(url, allowCleartext)) {
             Log.w(TAG, "refusing spool url (scheme not allowed): ${SpoolUrl.redact(url)}")
             return null
@@ -64,6 +69,8 @@ class OkHttpSpoolDialer(
      * string is a missing diagnostics row and never a reason to treat the relay as unhealthy.
      */
     override suspend fun fetchSoftware(url: String): SpoolSoftware? {
+        // fork: 路径控制——官方域名不探测。
+        if (app.getknit.knit.net.EgressPolicy.isOfficial(url)) return null
         val request =
             SpoolUrl
                 .sourceUrl(url, allowCleartext)
