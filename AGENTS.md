@@ -19,6 +19,8 @@ symbol can be governed by a file whose directory you are not in.
 
 Build, tooling and process:
 
+- **This fork (`wechat-fork`: WeChat-like UX, video calls):** READ `.agents/rules/fork.md` first, then
+  `docs/FORK_WECHAT.md`, and `FORK.md` for the fork overview.
 - **Before any build / dependency / tooling change:** READ `.agents/context/toolchain.md` (the bleeding-edge choices
   are deliberate; don't "fix" them).
 - **Before changing any dependency version** (catalog, wrapper, plugin, lockfile, CI action or image): RUN the
