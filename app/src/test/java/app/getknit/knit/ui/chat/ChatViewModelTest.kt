@@ -457,6 +457,15 @@ class ChatViewModelTest {
         previewThumbs = previewThumbs,
         appScope = appScope,
         editorWork = editorWork,
+        // Robolectric's native ImageDecoder throws "Not supported on Windows"; Linux CI keeps the
+        // production whole-image check, while this host uses the BitmapFactory-backed decoder so the
+        // cover-photo review tests still execute against a real JPEG.
+        photoDecoder =
+            if (System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)) {
+                { c, u -> app.getknit.knit.data.decodeOrientedBounded(c, u, app.getknit.knit.data.PHOTO_MAX_DIMENSION) }
+            } else {
+                { c, u -> app.getknit.knit.data.decodeWholeOriented(c, u, app.getknit.knit.data.PHOTO_MAX_DIMENSION) }
+            },
     )
 
     // --- Picture previews (ADR 2026-11.sv25) --------------------------------------------------------------------------

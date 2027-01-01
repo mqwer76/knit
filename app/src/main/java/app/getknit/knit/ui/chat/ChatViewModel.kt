@@ -1038,7 +1038,14 @@ class ChatViewModel(
     // Where the photo editor renders and encodes an edit (`PhotoEditor.work`); a test hands in its scheduler's, so an
     // encode cannot still be running, off its clock, when it reads what the encode led to.
     editorWork: CoroutineDispatcher = Dispatchers.Default,
+    // Whole-photo decoder before face review. Null uses [decodeWholeOriented], which refuses truncated
+    // images via ImageDecoder; injectable so JVM tests on hosts where Robolectric's native ImageDecoder
+    // is unavailable (Windows) can supply a BitmapFactory-backed decoder.
+    private val photoDecoder: ((Context, Uri) -> Bitmap?)? = null,
 ) : ViewModel() {
+    private fun decodeReviewUri(uri: Uri): Bitmap? =
+        photoDecoder?.invoke(context, uri) ?: decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION)
+
     /** Where work that must outlive this screen runs: [appScope], else this screen's own scope in a rig. */
     private val outliving: CoroutineScope get() = appScope ?: viewModelScope
 
@@ -4264,7 +4271,7 @@ class ChatViewModel(
                 stageInAlbum(attachments.ingest(uri, screen = isRoom, fitBytes = photoFit()))
                 continue
             }
-            review(PhotoReview.Purpose.AlbumAttach) { decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION) }
+            review(PhotoReview.Purpose.AlbumAttach) { decodeReviewUri(uri) }
             if (pendingReview.value != null) return
         }
     }
@@ -4354,7 +4361,7 @@ class ChatViewModel(
         // that served other bytes the second time it was opened.
         if (gate == FaceGate.Spared && result is AttachmentStore.IngestResult.Success && !result.ingested.sticker) {
             blobs.deleteIfUnreferenced(result.ingested.hash)
-            review { decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION) }
+            review { decodeReviewUri(uri) }
             return
         }
         val unreadable = (result as? AttachmentStore.IngestResult.Failed)?.reason == AttachmentStore.IngestResult.Reason.Unreadable
@@ -4402,7 +4409,7 @@ class ChatViewModel(
             }
 
             else -> {
-                review { decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION) }
+                review { decodeReviewUri(uri) }
                 FaceGate.Reviewed
             }
         }
@@ -4786,7 +4793,7 @@ class ChatViewModel(
                     _events.tryEmit(it)
                     return@launch
                 }
-                review { decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION) }
+                review { decodeReviewUri(uri) }
                 return@launch
             }
             if (picture == AttachmentStore.Picture.MOVING) _events.tryEmit(R.string.redact_motion_not_covered)
@@ -4977,7 +4984,7 @@ class ChatViewModel(
                     val original = withContext(Dispatchers.IO) { attachments.displayName(uri) }
                     // The name's extension is the covered copy's, set once it is encoded ([CoveredCopies.nameFor]).
                     review(PhotoReview.Purpose.Transfer(original.orEmpty())) {
-                        decodeWholeOriented(context, uri, PHOTO_MAX_DIMENSION)
+                        decodeReviewUri(uri)
                     }
                     return@launch
                 }

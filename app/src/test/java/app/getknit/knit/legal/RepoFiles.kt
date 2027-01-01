@@ -11,4 +11,8 @@ internal fun repoFile(relativeToRoot: String): File =
     listOf("../$relativeToRoot", relativeToRoot)
         .map(::File)
         .firstOrNull { it.exists() }
+        // Always absolute: Robolectric's ShadowParcelFileDescriptor resolves the path from a different
+        // working directory than the test JVM, so a relative File handed to ParcelFileDescriptor.open
+        // fails with FileNotFoundException in tests that serve a real asset through a ContentProvider.
+        ?.absoluteFile
         ?: error("$relativeToRoot not found (cwd=${File(".").absolutePath})")
