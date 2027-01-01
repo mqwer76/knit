@@ -4714,19 +4714,16 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun aVideoPastSixtyOneSecondsAsksBeforeAnyEncodeAndOnlyAYesEncodesIt() =
+    fun aVideoPastSixtyOneSecondsWithinAnHourTakesTheDiskFilePathWithoutTruncation() =
         runTest {
-            // ADR 2026-10.hmfe's 2026-10-31 amendment: the cut was a toast after the encode the user had waited through.
-            // The length is read off the container first, and nothing is encoded until "Send the first 61 seconds?"
-            // is answered yes.
+            // fork B4/C: a 61 s–1 h video below 2 GiB is not truncated to 61 s; it streams to the
+            // LargeBlobStore as-is. ≥ 2 GiB asks to auto-compress; > 1 h is refused with a trim hint.
             val uri = Uri.parse("content://media/video/9")
-            val video = VideoInfo(61_000L, 480, 854, byteArrayOf(1))
-            val ingested = AttachmentStore.Ingested(hash = "v9", mime = "video/mp4", name = "video.mp4", video = video)
-            val asFile = AttachmentStore.Ingested(hash = "f9", mime = "video/x-msvideo", name = "long.avi", sizeBytes = 10)
+            val large = AttachmentStore.Ingested(hash = "v9", mime = "video/mp4", name = "video.mp4", sizeBytes = 0)
             coEvery { attachments.isVideo(uri) } returns true
             coEvery { attachments.videoDurationMs(uri) } returns 134_000L
-            coEvery { attachments.ingestVideo(uri, any(), any()) } returns AttachmentStore.IngestResult.Success(ingested, flagged = false)
-            coEvery { attachments.ingestFile(uri, any()) } returns AttachmentStore.IngestResult.Success(asFile, flagged = false)
+            coEvery { attachments.advertisedFileSize(uri) } returns 12L * 1024 * 1024
+            coEvery { attachments.ingestLargeFile(uri, any()) } returns AttachmentStore.IngestResult.Success(large, flagged = false)
             coEvery { peers.find("bob") } returns peer("bob", "Bob", capabilities = Protocol.LOCAL_CAPABILITIES)
             stubDm("bob")
             val vm = vm("bob")
@@ -4735,37 +4732,41 @@ class ChatViewModelTest {
 
             vm.attach(uri)
             advanceUntilIdle()
-            assertEquals(ChatViewModel.LongVideo(uri, 134_000L, orAsFile = false), vm.longVideo.value)
-            assertNull("no encode tile while the question is up", vm.videoEncoding.value)
-
-            // No: nothing encoded, nothing staged, nothing said.
-            vm.dismissLongVideo()
-            advanceUntilIdle()
+            assertEquals(large, vm.pendingAttachment.value)
             assertNull(vm.longVideo.value)
-            assertNull(vm.pendingAttachment.value)
+            assertNull(vm.compressionAsk.value)
             coVerify(exactly = 0) { attachments.ingestVideo(any(), any(), any()) }
+            assertTrue(events.isEmpty())
 
-            // Yes: that pick is encoded (the encode's own plan makes the cut) and staged, with no notice after it.
+            // ≥ 2 GiB asks before doing any work; dismissing stages nothing.
+            coEvery { attachments.advertisedFileSize(uri) } returns 3L * 1024 * 1024 * 1024
+            vm.clearAttachment()
             vm.attach(uri)
             advanceUntilIdle()
-            vm.sendLongVideo()
+            assertEquals(ChatViewModel.CompressionAsk(uri, 134_000L, 3L * 1024 * 1024 * 1024), vm.compressionAsk.value)
+            assertNull(vm.pendingAttachment.value)
+            vm.dismissCompression()
             advanceUntilIdle()
-            assertNull(vm.longVideo.value)
-            assertEquals(ingested, vm.pendingAttachment.value)
-            coVerify(exactly = 1) { attachments.ingestVideo(uri, false, any()) }
-            assertTrue("nothing said: the sender already agreed to the cut", events.isEmpty())
+            assertNull(vm.compressionAsk.value)
+            assertNull(vm.pendingAttachment.value)
+            coVerify(exactly = 0) { attachments.ingestVideoLarge(any(), any(), any()) }
 
-            // The file button's pick asks too, and its yes keeps the button: a video the encoder cannot read goes as a file.
+            // Accepting compresses via the file-output muxer and stages the result.
+            coEvery { attachments.ingestVideoLarge(uri, any(), any()) } returns
+                AttachmentStore.IngestResult.Success(large, flagged = false)
+            vm.attach(uri)
+            advanceUntilIdle()
+            vm.acceptCompression()
+            advanceUntilIdle()
+            assertEquals(large, vm.pendingAttachment.value)
+            coVerify(exactly = 1) { attachments.ingestVideoLarge(uri, any(), any()) }
+
+            // > 1 h is refused with a trim hint.
             vm.clearAttachment()
-            coEvery { attachments.ingestVideo(uri, any(), any()) } returns
-                AttachmentStore.IngestResult.Failed(AttachmentStore.IngestResult.Reason.Unreadable)
-            vm.attachFile(uri)
+            coEvery { attachments.videoDurationMs(uri) } returns 3_600_001L
+            vm.attach(uri)
             advanceUntilIdle()
-            assertEquals(ChatViewModel.LongVideo(uri, 134_000L, orAsFile = true), vm.longVideo.value)
-            vm.sendLongVideo()
-            advanceUntilIdle()
-            assertEquals(asFile, vm.pendingAttachment.value)
-            coVerify(exactly = 1) { attachments.ingestFile(uri, any()) }
+            assertEquals(R.string.chat_video_over_hour, events.single())
         }
 
     @Test

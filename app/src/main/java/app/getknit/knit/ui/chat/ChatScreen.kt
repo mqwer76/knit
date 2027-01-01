@@ -430,6 +430,7 @@ fun ChatScreen(
     val stagedAttachmentRelay by viewModel.stagedAttachmentRelay.collectAsStateWithLifecycle()
     val linkPreviewLoading by viewModel.linkPreviewLoading.collectAsStateWithLifecycle()
     val videoEncoding by viewModel.videoEncoding.collectAsStateWithLifecycle()
+    val compressionAsk by viewModel.compressionAsk.collectAsStateWithLifecycle()
     val longVideo by viewModel.longVideo.collectAsStateWithLifecycle()
     val showPublicConsent by viewModel.showPublicConsent.collectAsStateWithLifecycle()
     val stagedLocation by viewModel.stagedLocation.collectAsStateWithLifecycle()
@@ -1159,6 +1160,32 @@ fun ChatScreen(
     // is the honest complement to the fact that Knit never offers to *open* a file it cannot screen: the
     // bytes still leave only where the user sends them, and an app package still meets the platform's own
     // unknown-sources gate afterwards. See docs/CONTENT_MODERATION.md §7.
+    // fork C2-B: ≥ 2 GiB long video — ask before transcoding; a saver tier is offered for low battery.
+    compressionAsk?.let {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissCompression,
+            title = { Text(stringResource(R.string.chat_video_compress_now)) },
+            text = { Text(stringResource(R.string.chat_video_auto_compress)) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.acceptCompression() }) {
+                    Text(stringResource(R.string.chat_video_compress_now))
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        viewModel.acceptCompression(app.getknit.knit.data.video.LongVideoPolicy.PowerTier.BATTERY_SAVER)
+                    }) {
+                        Text(stringResource(R.string.chat_video_compress_saver))
+                    }
+                    TextButton(onClick = viewModel::dismissCompression) {
+                        Text(stringResource(R.string.chat_video_compress_later))
+                    }
+                }
+            },
+        )
+    }
+
     if (showUpdateGrant) {
         AlertDialog(
             onDismissRequest = { showUpdateGrant = false },

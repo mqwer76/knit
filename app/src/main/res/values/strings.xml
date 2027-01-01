@@ -371,6 +371,11 @@
     <string name="chat_video_long_title">Send the first 61 seconds?</string>
     <string name="chat_video_long_body">This video is %1$s long. Videos are up to 61 seconds, so the rest won\'t be sent.</string>
     <string name="chat_video_too_large">This video is still too big after shrinking. Direct file send can take the original.</string>
+    <string name="chat_video_over_hour">Videos longer than 1 hour are not supported. Please trim it first.</string>
+    <string name="chat_video_auto_compress">This video is over 2 GB. Compress it to 720p (~1.4 GB) for your private relay? A battery-saver 480p option is available if your battery is low.</string>
+    <string name="chat_video_compress_now">Compress and send</string>
+    <string name="chat_video_compress_saver">Battery saver (480p)</string>
+    <string name="chat_video_compress_later">Not now</string>
     <string name="chat_video_unreadable">Couldn\'t read that video</string>
     <string name="chat_video_text_only">Videos can\'t be sent here</string>
     <string name="chat_video_play">Play video, %1$s</string>

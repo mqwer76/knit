@@ -250,7 +250,7 @@ val appModule =
         single<LocationSource> { AndroidLocationSource(androidContext()) }
         single { GallerySaver(androidContext()) }
         // Every door a held attachment's bytes leave by, for the chat and "Media, links and files" (ADR 2026-11.dgvf).
-        single { AttachmentExport(get(), get(), get(), androidContext()) }
+        single { AttachmentExport(get(), get(), get(), androidContext(), largeBlobs = get()) }
         // One voice player for the whole app: any number of voice-note bubbles can be on screen, and
         // starting one note has to stop whichever was playing. Owns its own scope (see VoicePlayer).
         single { VoicePlayer(androidContext(), get()) }

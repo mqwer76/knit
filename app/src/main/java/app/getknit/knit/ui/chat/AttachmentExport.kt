@@ -18,6 +18,7 @@ import app.getknit.knit.mesh.crypto.b64d
 import app.getknit.knit.mesh.sha256Hex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -38,7 +39,27 @@ class AttachmentExport(
     private val identities: AttachmentIdentities,
     private val gallerySaver: GallerySaver,
     @field:SuppressLint("StaticFieldLeak") private val context: Context,
+    // fork B4-B: > 8 MiB attachments live as ciphertext files in LargeBlobStore; null leaves the
+    // export at the in-memory blob path.
+    private val largeBlobs: app.getknit.knit.data.large.LargeBlobStore? = null,
 ) {
+    /**
+     * A > 8 MiB attachment's decrypted plaintext as a temporary file, or null when this is a small
+     * blob (handled in memory) or the ciphertext/key are unavailable. GCM tag is verified by
+     * [app.getknit.knit.data.large.LargeAttachmentCrypto.decryptTo] before anything is returned;
+     * the caller deletes the file when done (ADR 029: Knit keeps no plaintext copy of its own).
+     */
+    suspend fun largePlaintextFile(
+        hash: String,
+        key: String?,
+    ): File? =
+        withContext(Dispatchers.IO) {
+            val store = largeBlobs ?: return@withContext null
+            val ct = store.path(hash).takeIf { it.isFile && blobs.bytes(hash) == null } ?: return@withContext null
+            val k = key?.let(::b64d) ?: return@withContext null
+            val out = File(store.dir, "export-${System.nanoTime()}.plain")
+            if (app.getknit.knit.data.large.LargeAttachmentCrypto.decryptTo(ct, k, out)) out else null
+        }
     /** A file written to a picked document: the toast to show, and the copy to open (null when none should be). */
     data class FileWrite(
         @param:StringRes val message: Int,
@@ -167,13 +188,32 @@ class AttachmentExport(
         val ok =
             withContext(Dispatchers.IO) {
                 val raw = blobs.bytes(pending.hash)
-                val bytes =
-                    if (pending.key != null && raw != null) AttachmentCrypto.open(raw, b64d(pending.key)) else raw
-                if (pending.key != null && bytes != null) identities.notePlain(pending.hash, bytes)
-                bytes != null &&
-                    runCatching {
-                        context.contentResolver.openOutputStream(dest)?.use { it.write(bytes) } != null
-                    }.getOrDefault(false)
+                when {
+                    // fork B4-B: > 8 MiB 密文落盘文件，流式解密→流式写进用户选的目标，不整块进内存。
+                    raw == null && largeBlobs?.path(pending.hash)?.isFile == true -> {
+                        val plain = largePlaintextFile(pending.hash, pending.key)
+                        try {
+                            plain != null &&
+                                runCatching {
+                                    context.contentResolver.openOutputStream(dest)?.use { out ->
+                                        java.io.FileInputStream(plain).use { it.copyTo(out) }
+                                    } != null
+                                }.getOrDefault(false)
+                        } finally {
+                            plain?.delete()
+                        }
+                    }
+
+                    else -> {
+                        val bytes =
+                            if (pending.key != null && raw != null) AttachmentCrypto.open(raw, b64d(pending.key)) else raw
+                        if (pending.key != null && bytes != null) identities.notePlain(pending.hash, bytes)
+                        bytes != null &&
+                            runCatching {
+                                context.contentResolver.openOutputStream(dest)?.use { it.write(bytes) } != null
+                            }.getOrDefault(false)
+                    }
+                }
             }
         if (!ok) return FileWrite(R.string.chat_file_save_failed, null)
         if (FileTypes.isRisky(pending.mime, pending.name)) return FileWrite(R.string.chat_file_saved, null)

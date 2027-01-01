@@ -545,6 +545,63 @@ class AttachmentStore(
             storeFile(bytes, sanitized, declared, screen)
         }
 
+    /**
+     * fork C2-B：61 秒以上、≤ 1 小时且达到 [app.getknit.knit.data.video.LongVideoPolicy.AUTO_COMPRESS_BYTES]
+     * 的视频自动压缩。走 [app.getknit.knit.data.video.VideoTranscoder.transcodeToFile] 的磁盘文件输出
+     * （绕过 8 MiB 内存 muxer），再把明文缓存文件流式加密落进 [app.getknit.knit.data.large.LargeBlobStore]，
+     * 最后删掉明文缓存。进度 0..1 为转码进度。
+     */
+    suspend fun ingestVideoLarge(
+        uri: Uri,
+        tier: app.getknit.knit.data.video.LongVideoPolicy.PowerTier = app.getknit.knit.data.video.LongVideoPolicy.PowerTier.BALANCED,
+        onProgress: (Float) -> Unit = {},
+    ): IngestResult =
+        withContext(Dispatchers.IO) {
+            val ingester = largeIngest ?: return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            val transcoder = videos as? app.getknit.knit.data.video.VideoTranscoder
+                ?: return@withContext IngestResult.Failed(IngestResult.Reason.Unreadable)
+            val source = transcoder.probe(uri) ?: return@withContext IngestResult.Failed(IngestResult.Reason.Unreadable)
+            if (source.durationMs <= 0 ||
+                source.durationMs > app.getknit.knit.data.video.LongVideoPolicy.MAX_DURATION_MS
+            ) {
+                return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            }
+            val advertised = advertisedSize(uri)
+            if (advertised != null && advertised > LargeTransferPolicy.MAX_FILE_BYTES) {
+                return@withContext IngestResult.Failed(IngestResult.Reason.TooLarge)
+            }
+            val plan =
+                app.getknit.knit.data.video.LongVideoPolicy.plan(source, hevcEncoder = true, tier = tier)
+            val cache = java.io.File(context.cacheDir, "large-video-${System.nanoTime()}.mp4")
+            try {
+                val compressed = transcoder.transcodeToFile(uri, plan, cache, onProgress)
+                    ?: return@withContext IngestResult.Failed(IngestResult.Reason.Unreadable)
+                java.io.FileInputStream(compressed).use { stream ->
+                    when (val result = ingester.ingest(stream, VIDEO_NAME, VIDEO_MIME)) {
+                        is app.getknit.knit.data.large.LargeAttachmentIngest.Result.Ok -> {
+                            val d = result.descriptor
+                            IngestResult.Success(
+                                Ingested(
+                                    hash = d.aHash,
+                                    mime = VIDEO_MIME,
+                                    name = VIDEO_NAME,
+                                    large = d,
+                                ),
+                                flagged = false,
+                            )
+                        }
+
+                        is app.getknit.knit.data.large.LargeAttachmentIngest.Result.Refused ->
+                            IngestResult.Failed(IngestResult.Reason.TooLarge)
+                    }
+                }
+            } catch (_: java.io.IOException) {
+                IngestResult.Failed(IngestResult.Reason.Unreadable)
+            } finally {
+                cache.delete()
+            }
+        }
+
     /** What [ingestFile] and [ingestFileBytes] share once the bytes are in hand and the name is sanitized. */
     private suspend fun storeFile(
         bytes: ByteArray,

@@ -4683,6 +4683,54 @@ class ChatViewModel(
     /** The long video the composer is asking about, or null. ADR 2026-10.hmfe's 2026-10-31 amendment. */
     val longVideo: StateFlow<LongVideo?> = _longVideo.asStateFlow()
 
+    /** fork C2-B: a 61 s–1 h video ≥ 2 GiB waiting on "compress to ~1.4 GB / send as-is / cancel". */
+    data class CompressionAsk(
+        val uri: Uri,
+        val durationMs: Long,
+        val sizeBytes: Long?,
+    )
+
+    private val _compressionAsk = MutableStateFlow<CompressionAsk?>(null)
+
+    val compressionAsk: StateFlow<CompressionAsk?> = _compressionAsk.asStateFlow()
+
+    /** Accept auto-compression (BALANCED, or SAVER when the battery is low and not charging). */
+    fun acceptCompression(tier: app.getknit.knit.data.video.LongVideoPolicy.PowerTier = app.getknit.knit.data.video.LongVideoPolicy.PowerTier.BALANCED) {
+        val ask = _compressionAsk.value ?: return
+        _compressionAsk.value = null
+        videoJob?.cancel()
+        videoJob = viewModelScope.launch { encodeLargeVideo(ask.uri, tier) }
+    }
+
+    /** Decline auto-compression: nothing is encoded or staged. */
+    fun dismissCompression() {
+        _compressionAsk.value = null
+    }
+
+    /** C2-B file-output compression → LargeBlobStore, progress on [_videoEncoding]. */
+    private suspend fun encodeLargeVideo(
+        uri: Uri,
+        tier: app.getknit.knit.data.video.LongVideoPolicy.PowerTier,
+    ) {
+        _videoEncoding.value = 0f
+        try {
+            when (val result = attachments.ingestVideoLarge(uri, tier) { _videoEncoding.value = it }) {
+                is AttachmentStore.IngestResult.Failed ->
+                    _events.tryEmit(
+                        if (result.reason == AttachmentStore.IngestResult.Reason.TooLarge) {
+                            R.string.chat_video_too_large
+                        } else {
+                            R.string.chat_video_unreadable
+                        },
+                    )
+
+                is AttachmentStore.IngestResult.Success -> stage(result, notifyFailure = true)
+            }
+        } finally {
+            _videoEncoding.value = null
+        }
+    }
+
     /**
      * Re-encodes a picked video small (ADR 2026-10.hmfe) and stages it, the composer showing the encode's progress
      * meanwhile. Refused up front where a video can never go — the Meshtastic room, and a commons whose relay takes
@@ -4707,15 +4755,38 @@ class ChatViewModel(
         }
         videoJob?.cancel()
         _longVideo.value = null
+        _compressionAsk.value = null
         videoJob =
             viewModelScope.launch {
                 // A length the container does not give (null) falls to the encode, which reads the video itself and
                 // says what it makes of it.
                 val durationMs = attachments.videoDurationMs(uri)
-                if (durationMs != null && VideoEncodePolicy.cuts(durationMs)) {
-                    _longVideo.value = LongVideo(uri, durationMs, orAsFile)
-                } else {
-                    encodeVideo(uri, orAsFile)
+                val advertised = attachments.advertisedFileSize(uri)
+                when {
+                    // fork C: > 1 h is refused with a trim hint; never silently truncated.
+                    durationMs != null && durationMs > app.getknit.knit.data.video.LongVideoPolicy.MAX_DURATION_MS ->
+                        _events.tryEmit(R.string.chat_video_over_hour)
+
+                    // fork C2-B: ≥ 2 GiB and ≤ 1 h asks to auto-compress (720p30 ~1.4 GB).
+                    advertised != null && advertised >= app.getknit.knit.data.video.LongVideoPolicy.AUTO_COMPRESS_BYTES ->
+                        _compressionAsk.value = CompressionAsk(uri, durationMs ?: 0L, advertised)
+
+                    // fork B4: 61 s–1 h below 2 GiB goes to the disk streaming path with no re-encode.
+                    durationMs != null && VideoEncodePolicy.cuts(durationMs) -> {
+                        _videoEncoding.value = 0f
+                        try {
+                            stage(
+                                attachments.ingestLargeFile(uri) { done, ceiling ->
+                                    _videoEncoding.value = (done.toFloat() / ceiling.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                },
+                                notifyFailure = true,
+                            )
+                        } finally {
+                            _videoEncoding.value = null
+                        }
+                    }
+
+                    else -> encodeVideo(uri, orAsFile)
                 }
             }
     }
