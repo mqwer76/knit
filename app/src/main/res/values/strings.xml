@@ -473,6 +473,9 @@
     <string name="call_action_decline">Decline</string>
     <string name="call_action_answer">Answer</string>
     <string name="call_action_mute">Mute</string>
+    <string name="call_action_video">Video</string>
+    <string name="call_video_local_desc">Your camera</string>
+    <string name="call_video_remote_desc">Their camera</string>
     <string name="call_action_end">End</string>
     <string name="call_action_end_call">End call</string>
     <string name="call_walkie_degraded">No live connection — switched to walkie-talkie</string>
@@ -1524,6 +1527,8 @@
     <string name="call_settings_full_screen_on">Calls ring full screen, on the lock screen too.</string>
     <string name="call_settings_full_screen_off">Calls can\'t ring on the lock screen: they arrive as a notification. Turn on \"Allow full screen notifications\" for Knit.</string>
     <string name="call_settings_prefer_mesh_title">Prefer mesh calls</string>
+    <string name="call_settings_video_title">Video calls</string>
+    <string name="call_settings_video_subtitle">Live calls negotiate video at 30/45/60 fps adaptively. Off by default: the camera and encoder cost battery.</string>
     <string name="call_settings_prefer_mesh_subtitle">The call button in a chat places a mesh call. Live calls move to the chat\'s menu.</string>
     <!-- How readily a mesh call's Hands-free switch starts sending on a voice. -->
     <string name="call_settings_vox_title">Hands-free sensitivity</string>

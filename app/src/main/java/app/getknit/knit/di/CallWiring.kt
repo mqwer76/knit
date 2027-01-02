@@ -301,6 +301,8 @@ private fun Scope.callManager(): CallManager {
         direct = direct,
         walkie = if (WALKIE_WIRED) walkieRoute(direct) else CallWalkie.None,
         relayAll = if (LIVE_CALLS_WIRED) get<RelayAllCalls>().read else ({ true }),
+        // fork D: video calls on/off, read as each call opens its media; off by default.
+        videoCalls = if (LIVE_CALLS_WIRED) get<VideoCalls>().read else ({ false }),
         tombs = get<CallTombStore>(),
         reach = callReach(),
         takesIncoming = get<IncomingCalls>()::takes,
@@ -414,6 +416,11 @@ private class RelayAllCalls(
     val read: () -> Boolean,
 )
 
+/** fork D: whether live calls negotiate video, held as a state on the app scope for [CallManager]. */
+private class VideoCalls(
+    val read: () -> Boolean,
+)
+
 /** A live call's media and paths (§3.5–3.10): WebRTC, the Wi-Fi Direct leg, the capture watch and the ICE servers. */
 @Suppress("LongMethod") // the live call's whole graph in one place, a definition per seam, as the other wiring files keep theirs
 private fun Module.liveGraph() {
@@ -496,6 +503,14 @@ private fun Module.liveGraph() {
                 .map<Boolean, Boolean?> { on -> on }
                 .stateIn(get<CoroutineScope>(), SharingStarted.Eagerly, null)
         RelayAllCalls { relayAll.value ?: true }
+    }
+    single {
+        // fork D: "Video calls", off until the store says otherwise.
+        val video =
+            get<SettingsStore>()
+                .callsVideo
+                .stateIn(get<CoroutineScope>(), SharingStarted.Eagerly, false)
+        VideoCalls { video.value }
     }
     single<TurnSource> {
         val spool =

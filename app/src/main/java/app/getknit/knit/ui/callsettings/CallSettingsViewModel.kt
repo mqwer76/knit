@@ -78,6 +78,8 @@ data class CallServerDraft(
 data class CallSettingsUiState(
     /** "Relay all calls" (C-3.7-3). */
     val relayAll: Boolean = false,
+    /** fork D: live calls negotiate video (30/45/60 fps ladder). */
+    val video: Boolean = false,
     /**
      * Whether a TURN server is there for a relay-only call: a connected relay that issues this phone TURN, or the
      * person's own, switched on and valid. Without one such a call gathers nothing and never connects.
@@ -192,8 +194,14 @@ class CallSettingsViewModel(
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     val state: StateFlow<CallSettingsUiState> =
-        combine(combine(settings.callsRelayAll, relayTurn, ::Pair), ownIce.ownIce, draft, testing, result) {
-            (relayAll, relayTurn),
+        combine(
+            combine(settings.callsRelayAll, settings.callsVideo, relayTurn) { relay, video, turn -> Triple(relay, video, turn) },
+            ownIce.ownIce,
+            draft,
+            testing,
+            result,
+        ) {
+            (relayAll, video, relayTurn),
             saved,
             draft,
             testing,
@@ -203,6 +211,7 @@ class CallSettingsViewModel(
             val ownTurn = ownServers && saved.turnOn && saved.turnValid
             CallSettingsUiState(
                 relayAll = relayAll,
+                video = video,
                 turnAvailable = relayTurn || ownTurn,
                 saved = saved,
                 draft = draft,
@@ -252,6 +261,11 @@ class CallSettingsViewModel(
 
     fun setRelayAll(value: Boolean) {
         viewModelScope.launch { settings.setCallsRelayAll(value) }
+    }
+
+    /** fork D: video calls on/off (off by default: camera and encoder cost battery). */
+    fun setVideo(value: Boolean) {
+        viewModelScope.launch { settings.setCallsVideo(value) }
     }
 
     fun setStunOn(value: Boolean) {

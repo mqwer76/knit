@@ -244,6 +244,13 @@ class SettingsStore(
     val callsRelayAll: Flow<Boolean> = dataStore.data.map { it[KEY_CALLS_RELAY_ALL] ?: false }
 
     /**
+     * fork D: whether live calls negotiate video (30/45/60 fps ladder via CallVideoPolicy). **Off by
+     * default**: camera and encoder cost battery, so video is the person's explicit choice; the call
+     * screen still lets them turn the track off once connected.
+     */
+    val callsVideo: Flow<Boolean> = dataStore.data.map { it[KEY_CALLS_VIDEO] ?: false }
+
+    /**
      * Whether this phone keeps a field log (ADR 2026-10.a239): a bounded record of how its radios behaved,
      * kept on the phone and handed over only by the user. **Off by default**: recording is the user's choice, made
      * on the Field log screen, even though nothing leaves the phone unless they share it.
@@ -1005,6 +1012,8 @@ class SettingsStore(
 
     suspend fun setCallsRelayAll(value: Boolean) = dataStore.edit { it[KEY_CALLS_RELAY_ALL] = value }
 
+    suspend fun setCallsVideo(value: Boolean) = dataStore.edit { it[KEY_CALLS_VIDEO] = value }
+
     suspend fun setFieldLogEnabled(value: Boolean) = dataStore.edit { it[KEY_FIELD_LOG] = value }
 
     suspend fun setWearStatusEnabled(value: Boolean) = dataStore.edit { it[KEY_WEAR_STATUS] = value }
@@ -1541,6 +1550,7 @@ class SettingsStore(
         val KEY_TRANSLATION_ENABLED = PresetSetting.TRANSLATION.key
         val KEY_COVER_FACES = PresetSetting.COVER_FACES.key
         val KEY_CALLS_RELAY_ALL = booleanPreferencesKey("calls_relay_all")
+        val KEY_CALLS_VIDEO = booleanPreferencesKey("calls_video")
         val KEY_FIELD_LOG = booleanPreferencesKey("field_log_enabled")
         val KEY_WEAR_STATUS = booleanPreferencesKey("wear_status_enabled")
         val KEY_OPEN_TO_CHAT = booleanPreferencesKey("open_to_chat")

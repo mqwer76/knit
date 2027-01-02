@@ -79,6 +79,15 @@ interface CallControl {
     suspend fun hangUp()
 
     suspend fun setMuted(muted: Boolean)
+
+    /** fork D: turns the negotiated video track on/off; no-op where the call has none. */
+    suspend fun setVideoEnabled(enabled: Boolean) = Unit
+
+    /** fork D: binds the call screen's local/remote video surfaces to the media session. */
+    suspend fun attachVideoRenderers(
+        local: Any?,
+        remote: Any?,
+    ) = Unit
 }
 
 /**

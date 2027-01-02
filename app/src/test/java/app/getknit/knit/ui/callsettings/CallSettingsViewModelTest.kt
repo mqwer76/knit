@@ -41,6 +41,7 @@ class CallSettingsViewModelTest {
     private val settings = mockk<SettingsStore>(relaxed = true)
     private val store = mockk<OwnIceStore>(relaxed = true)
     private val relayAll = MutableStateFlow(false)
+    private val video = MutableStateFlow(false)
     private val ownIce = MutableStateFlow(SAVED)
     private val relayTurn = MutableStateFlow(false)
     private val transcriptsOn = MutableStateFlow(true)
@@ -72,6 +73,7 @@ class CallSettingsViewModelTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         every { settings.callsRelayAll } returns relayAll
+        every { settings.callsVideo } returns video
         every { store.ownIce } returns ownIce
     }
 

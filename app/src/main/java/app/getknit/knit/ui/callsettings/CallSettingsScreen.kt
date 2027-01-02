@@ -129,6 +129,7 @@ fun CallSettingsScreen(
         snackbarHostState = snackbarHostState,
         onBack = onBack,
         onToggleRelayAll = viewModel::setRelayAll,
+        onToggleVideo = viewModel::setVideo,
         onToggleStun = viewModel::setStunOn,
         onToggleTurn = viewModel::setTurnOn,
         onEdit = viewModel::editDraft,
@@ -168,6 +169,7 @@ internal fun CallSettingsScreenContent(
     loaded: Boolean = true,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onToggleRelayAll: (Boolean) -> Unit = {},
+    onToggleVideo: (Boolean) -> Unit = {},
     onToggleStun: (Boolean) -> Unit = {},
     onToggleTurn: (Boolean) -> Unit = {},
     onEdit: ((CallServerDraft) -> CallServerDraft) -> Unit = {},
@@ -279,6 +281,17 @@ internal fun CallSettingsScreenContent(
                 Note(stringResource(R.string.call_settings_turn_disclosure))
                 HorizontalDivider()
                 TestRow(state, onTest)
+            }
+            if (live) {
+                HorizontalDivider()
+                // fork D: video calls (off by default — camera and encoder cost battery).
+                ToggleRow(
+                    title = stringResource(R.string.call_settings_video_title),
+                    subtitle = stringResource(R.string.call_settings_video_subtitle),
+                    enabled = state.video,
+                    onToggle = onToggleVideo,
+                    modifier = Modifier.testTag("call_settings_video"),
+                )
             }
             if (transcripts != null) {
                 HorizontalDivider()

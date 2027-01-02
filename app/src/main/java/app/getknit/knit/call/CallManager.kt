@@ -67,6 +67,9 @@ data class CallState(
     // A group walkie session's group (GroupCallManager, drawn through ActiveCalls): [peerId] is then that group's id, the
     // conversation the surfaces name and open. Null for every call this manager holds.
     val group: String? = null,
+    // fork D: this call negotiated a video m-line, and whether the local video track is currently on.
+    val video: Boolean = false,
+    val videoOn: Boolean = false,
 )
 
 /**
@@ -242,6 +245,8 @@ class CallManager(
     private val walkie: CallWalkie = CallWalkie.None,
     private val dropToWalkie: Boolean = false,
     private val relayAll: () -> Boolean = { false },
+    // fork D: whether live calls negotiate video (the "Video calls" setting).
+    private val videoCalls: () -> Boolean = { false },
     private val tombs: CallTombJournal = CallTombJournal.None,
     private val reach: CallReach = CallReach.Assumed,
     private val takesIncoming: (walkie: Boolean) -> Boolean = { true },
@@ -269,6 +274,9 @@ class CallManager(
         var relay = false
         var connectedAt: Long? = null
         var muted = false
+        // fork D: the call asked for video (local setting or the peer's m=video offer) and whether it is on now.
+        var videoRequested = false
+        var videoOn = false
         var reason: Int? = null
         var byPeer = false
         var missed = false
@@ -441,6 +449,11 @@ class CallManager(
                 Live(id = newId(), peerId = peerId, outgoing = true, startedAt = clock(), phase = CallPhase.Calling).also {
                     it.walkie = asWalkie
                     it.walkieInstead = instead
+                    // fork D: a live call negotiates video when the person chose video calls in settings.
+                    if (!asWalkie) {
+                        it.videoRequested = videoCalls()
+                        it.videoOn = it.videoRequested
+                    }
                     live = it
                     armRingOut(it)
                     watchReach(it)
@@ -540,8 +553,43 @@ class CallManager(
             publish()
         }
 
+    /** fork D: turns the negotiated video track on or off (no-op for audio-only or walkie sessions). */
+    override suspend fun setVideoEnabled(enabled: Boolean) =
+        mutex.withLock {
+            val l = live?.takeIf { it.phase != CallPhase.Ended } ?: return@withLock
+            if (!l.videoRequested || l.walkie) return@withLock
+            l.videoOn = enabled
+            l.session?.setVideoEnabled(enabled)
+            publish()
+        }
+
+    /** fork D: binds the local/remote video surfaces to this call's media session. */
+    override suspend fun attachVideoRenderers(
+        local: Any?,
+        remote: Any?,
+    ) {
+        val session = mutex.withLock { live?.takeIf { it.phase != CallPhase.Ended }?.session }
+        session?.attachVideoRenderers(local, remote)
+    }
+
     /** The live call's selected candidate pair, `local/remote` (e.g. `relay/host`), for the debug bridge. */
     suspend fun route(): String? = mutex.withLock { live?.takeIf { it.phase != CallPhase.Ended }?.session }?.route()
+
+    /**
+     * fork D: the video capture/encode settings for [l], chosen by [CallVideoPolicy] from the call's
+     * path (Wi-Fi Direct group → 60fps, relay → 30fps, private path → 45fps), or null for audio-only.
+     */
+    private fun videoConfigFor(l: Live): VideoCallConfig? {
+        if (!l.videoRequested || l.walkie) return null
+        val tier =
+            when {
+                l.invite != null -> CallVideoPolicy.NetworkTier.WIFI_DIRECT
+                l.relay -> CallVideoPolicy.NetworkTier.RELAY
+                else -> CallVideoPolicy.NetworkTier.PRIVATE_LOW_RTT
+            }
+        val s = CallVideoPolicy.select(CallVideoPolicy.FpsPreference.AUTO, tier)
+        return VideoCallConfig(fps = s.fps, width = s.width, height = s.height, bitrateBps = s.bitrateBps)
+    }
 
     // ---- the mesh's side ----
 
@@ -658,6 +706,9 @@ class CallManager(
         if (!l.walkie) {
             l.invite = directInviteOf(p)
             l.servers = scope.async { servers(sender) }
+            // fork D: answer with video when the caller's offer carries a video m-line.
+            l.videoRequested = CallVideoPolicy.hasVideoMline(sdp.orEmpty())
+            l.videoOn = l.videoRequested
         }
         armTimer(l, timings.alertMs) { finish(it, CallPayload.REASON_TIMEOUT, missed = true) }
         began(l)
@@ -882,6 +933,9 @@ class CallManager(
         val l = Live(p.id, sender, outgoing = false, startedAt = now, phase = CallPhase.Connecting, remoteOffer = sdp)
         // The person's mute carries over: the call they muted while it rang is the call that connects (C-3.5-1).
         l.muted = current.muted
+        // fork D: the glaring offer's video m-line decides whether this call runs video.
+        l.videoRequested = !l.walkie && CallVideoPolicy.hasVideoMline(sdp.orEmpty())
+        l.videoOn = l.videoRequested
         live = l
         l.answeredAt = now
         // The surviving offer's kind is the call's (§3.11): a walkie one connects at once, there being no media to wait on.
@@ -1312,7 +1366,14 @@ class CallManager(
         val goesDirect = !relay && mutex.withLock { l.invite != null }
         // Which session an event came from, so a session C-7.6-54 retired is not heard from again.
         val from = AtomicReference<CallSession?>(null)
-        val session = media.open(servers, relay, goesDirect) { event -> scope.launch { onMedia(l, from.get(), event) } }
+        val videoConfig = videoConfigFor(l)
+        val events: (MediaEvent) -> Unit = { event -> scope.launch { onMedia(l, from.get(), event) } }
+        val session =
+            if (videoConfig != null) {
+                media.openVideo(servers, relay, goesDirect, videoConfig, events)
+            } else {
+                media.open(servers, relay, goesDirect, events)
+            }
         from.set(session)
         val kept =
             mutex.withLock {
@@ -1326,6 +1387,7 @@ class CallManager(
                 l.turnServers = servers.count { it.user.isNotEmpty() }
                 l.stunUrls = servers.filter { it.user.isEmpty() }.sumOf { it.urls.size }
                 session.setMuted(l.muted)
+                if (videoConfig != null) session.setVideoEnabled(l.videoOn)
                 true
             }
         if (!kept) session.close()
@@ -1996,6 +2058,8 @@ class CallManager(
                     peerReportsHeard = it.peerReportsHeard,
                     unreachable = it.unreachable,
                     unproven = it.unproven,
+                    video = it.videoRequested && !it.walkie,
+                    videoOn = it.videoOn,
                 )
             }
     }

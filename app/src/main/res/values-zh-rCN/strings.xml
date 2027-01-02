@@ -346,6 +346,9 @@
     <string name="call_action_decline">拒接</string>
     <string name="call_action_answer">接听</string>
     <string name="call_action_mute">静音</string>
+    <string name="call_action_video">视频</string>
+    <string name="call_video_local_desc">你的摄像头</string>
+    <string name="call_video_remote_desc">对方画面</string>
     <string name="call_action_end">结束</string>
     <string name="call_action_end_call">挂断</string>
     <string name="call_walkie_degraded">无法建立实时连接，已切换到对讲</string>
@@ -1173,6 +1176,8 @@
     <string name="call_settings_full_screen_on">来电会全屏显示，包括在锁定屏幕上。</string>
     <string name="call_settings_full_screen_off">来电无法在锁定屏幕上响铃，只会发出通知。请为 Knit 开启“允许全屏通知”。</string>
     <string name="call_settings_prefer_mesh_title">优先使用 Mesh 通话</string>
+    <string name="call_settings_video_title">视频通话</string>
+    <string name="call_settings_video_subtitle">实时通话按 30/45/60fps 自适应协商视频。默认关闭：摄像头与编码会增加耗电。</string>
     <string name="call_settings_prefer_mesh_subtitle">点聊天里的通话按钮会发起 Mesh 通话。要发起实时通话，请从聊天菜单选择。</string>
     <string name="call_settings_vox_title">免按键对讲灵敏度</string>
     <string name="call_settings_vox_subtitle">开启免按键对讲后，此设置控制声音多轻也能触发 Mesh 通话中的语音发送。越灵敏，越容易收录背景噪声。</string>

@@ -83,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -117,6 +118,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -364,6 +366,7 @@ class CallActivity :
         val earpiece = routing?.current?.kind == CallAudioRoute.Kind.EARPIECE
         // Read again as the model's state moves: a tap on Download is when the route matters.
         val metered = remember(model) { stt?.metered() == true }
+        Box(Modifier.fillMaxSize()) {
         CallScreen(
             state = state,
             name = name,
@@ -414,7 +417,11 @@ class CallActivity :
                     ?.let { store -> CaptionsUi(captions, model, store.model.bytes, metered, earpiece) },
             captionsOn = captionsOn,
             onCaptions = { on -> lifecycleScope.launch { transcriptStore?.setLiveCaptions(on) } },
+            // fork D: in-call video toggle (only drawn when this call negotiated video).
+            onVideo = { on -> lifecycleScope.launch { active.setVideoEnabled(on) } },
         )
+        VideoOverlay(state, active)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -580,6 +587,8 @@ internal fun CallScreen(
     speaking: String? = null,
     // In a group walkie session, who is in it now, this phone first (ParticipantStrip); null draws no strip.
     participants: List<CallParticipant>? = null,
+    // fork D: the in-call video toggle (only drawn when the call negotiated video).
+    onVideo: (Boolean) -> Unit = {},
 ) {
     val phase = state?.phase
     var showStats by rememberSaveable { mutableStateOf(statsShown) }
@@ -757,6 +766,7 @@ internal fun CallScreen(
                         onRoute,
                         onCallBack,
                         onClose,
+                        onVideo,
                     )
                 }
             }
@@ -1245,6 +1255,7 @@ private fun Controls(
     onRoute: (CallAudioRoute) -> Unit,
     onCallBack: () -> Unit,
     onClose: () -> Unit,
+    onVideo: (Boolean) -> Unit = {},
 ) {
     // A fixed band, so the face and name above don't jump when the controls change or go.
     Box(Modifier.fillMaxWidth().heightIn(min = 112.dp), contentAlignment = Alignment.BottomCenter) {
@@ -1267,6 +1278,15 @@ private fun Controls(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom,
             ) {
+                // fork D: the video track's in-call switch, only where the call negotiated video.
+                if (state.video) {
+                    CallToggle(
+                        stringResource(R.string.call_action_video),
+                        Icons.Filled.Call,
+                        state.videoOn,
+                        onVideo,
+                    )
+                }
                 CallToggle(
                     stringResource(R.string.call_action_mute),
                     if (state.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
@@ -2626,3 +2646,65 @@ fun CallScreenCaptionsBehindPreview() =
     )
 
 private const val PREVIEW_MODEL_BYTES = 142_315_154L
+
+/**
+ * fork D: the live call's video surfaces — the peer's feed full-screen and the local camera in a
+ * small mirrored corner tile. Rendered only when the call negotiated video; the renderers are
+ * initialised on a shared EGL context and bound to the media session whenever the phase/id changes,
+ * so a session opened after the first frame still receives them. Released when the screen leaves.
+ */
+@Composable
+private fun VideoOverlay(
+    state: CallState?,
+    calls: CallControl,
+) {
+    val video = state?.video == true && !state.walkie && state.phase != CallPhase.Ended
+    val videoOn = state?.videoOn == true
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val egl = remember { org.webrtc.EglBase.create() }
+    DisposableEffect(egl) { onDispose { val _ = runCatching { egl.release() } } }
+    val remote =
+        remember {
+            org.webrtc.SurfaceViewRenderer(context).apply {
+                init(egl.eglBaseContext, null)
+                setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+            }
+        }
+    val local =
+        remember {
+            org.webrtc.SurfaceViewRenderer(context).apply {
+                init(egl.eglBaseContext, null)
+                setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setMirror(true)
+            }
+        }
+    DisposableEffect(remote, local) {
+        onDispose {
+            scope.launch { calls.attachVideoRenderers(null, null) }
+            val _ = runCatching { remote.release() }
+            val _ = runCatching { local.release() }
+        }
+    }
+    LaunchedEffect(video, state?.id, state?.phase, videoOn) {
+        calls.attachVideoRenderers(if (video && videoOn) local else null, if (video) remote else null)
+    }
+    if (!video) return
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { remote },
+            modifier = Modifier.fillMaxSize().semantics { contentDescription = "remote video" },
+        )
+        if (videoOn) {
+            AndroidView(
+                factory = { local },
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .size(width = 108.dp, height = 156.dp)
+                        .semantics { contentDescription = "local video" },
+            )
+        }
+    }
+}
