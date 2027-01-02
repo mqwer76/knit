@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import app.getknit.knit.call.CallCaptioner
 import app.getknit.knit.call.CallMedia
 import app.getknit.knit.call.CallSession
+import app.getknit.knit.call.CallVideoPolicy
 import app.getknit.knit.call.CaptureHealth
 import app.getknit.knit.call.CaptureProfile
 import app.getknit.knit.call.DirectLink
@@ -19,6 +20,7 @@ import app.getknit.knit.call.ProbeVerdict
 import app.getknit.knit.call.SdpGuard
 import app.getknit.knit.call.TalkPcmTap
 import app.getknit.knit.call.TurnServer
+import app.getknit.knit.call.VideoCallConfig
 import app.getknit.knit.call.iceSummary
 import app.getknit.knit.fieldlog.FieldEvent
 import app.getknit.knit.fieldlog.FieldRecorder
@@ -35,8 +37,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.AudioTrackSink
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
 import org.webrtc.CandidatePairChangeEvent
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.IceCandidateErrorEvent
 import org.webrtc.MediaConstraints
@@ -51,6 +58,9 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -107,6 +117,8 @@ internal class WebRtcCallMedia(
         val factory: PeerConnectionFactory,
         val module: JavaAudioDeviceModule,
         val tap: CaptureTap,
+        // fork D: the shared EGL context for video encoder/decoder factories and renderers.
+        val egl: EglBase,
     )
 
     private val initialized: Unit by lazy {
@@ -139,6 +151,22 @@ internal class WebRtcCallMedia(
         relayOnly: Boolean,
         direct: Boolean,
         events: (MediaEvent) -> Unit,
+    ): CallSession = openInternal(servers, relayOnly, direct, video = null, events)
+
+    override fun openVideo(
+        servers: List<TurnServer>,
+        relayOnly: Boolean,
+        direct: Boolean,
+        video: VideoCallConfig,
+        events: (MediaEvent) -> Unit,
+    ): CallSession = openInternal(servers, relayOnly, direct, video = video, events)
+
+    private fun openInternal(
+        servers: List<TurnServer>,
+        relayOnly: Boolean,
+        direct: Boolean,
+        video: VideoCallConfig?,
+        events: (MediaEvent) -> Unit,
     ): CallSession =
         // Under [audioLock] until the session is in [open], so an idle release never frees the factory it opens on.
         synchronized(audioLock) {
@@ -165,6 +193,9 @@ internal class WebRtcCallMedia(
                     captions,
                     ear,
                     field,
+                    context.applicationContext,
+                    a.egl.eglBaseContext,
+                    video,
                     onClosed = ::closed,
                     onDisposed = ::disposed,
                 ).also {
@@ -218,6 +249,7 @@ internal class WebRtcCallMedia(
             audio = null
             idle.factory.dispose()
             idle.module.release()
+            val _ = runCatching { idle.egl.release() }
         }
         log("webrtc: audio module released")
     }
@@ -235,6 +267,7 @@ internal class WebRtcCallMedia(
             current?.let {
                 it.factory.dispose()
                 it.module.release()
+                val _ = runCatching { it.egl.release() }
             }
             build(wanted).also { audio = it }
         }
@@ -263,13 +296,20 @@ internal class WebRtcCallMedia(
         tap.module = module
         tap.faultSilence = pendingFault
         tap.feed = pendingFeed
-        val factory = PeerConnectionFactory.builder().setAudioDeviceModule(module).createPeerConnectionFactory()
+        val egl = EglBase.create()
+        val factory =
+            PeerConnectionFactory
+                .builder()
+                .setAudioDeviceModule(module)
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                .createPeerConnectionFactory()
         log(
             "webrtc: audio module on ${profile.name.lowercase()} (${capture.choice.value.reason
                 ?.name
                 ?.lowercase() ?: "default"})",
         )
-        return Audio(profile, factory, module, tap)
+        return Audio(profile, factory, module, tap, egl)
     }
 
     override suspend fun probe(
@@ -482,6 +522,11 @@ private class WebRtcSession(
     private val captions: CallCaptioner?,
     private val ear: (() -> TalkPcmTap)?,
     field: FieldRecorder,
+    // fork D: the app context for Camera2 enumeration, the shared EGL context, and the video geometry when a
+    // video m-line is negotiated (null = audio-only, the historical path untouched).
+    private val appContext: Context,
+    private val eglContext: EglBase.Context,
+    private val videoConfig: VideoCallConfig?,
     // Told first, before the connection goes: the call is over and the microphone's buffers belong to no call.
     private val onClosed: (WebRtcSession) -> Unit,
     // Told last, once the connection and the source are freed: nothing of this session uses the factory any more.
@@ -523,6 +568,15 @@ private class WebRtcSession(
 
     private val source: AudioSource = factory.createAudioSource(MediaConstraints())
     private val track: AudioTrack = factory.createAudioTrack("knit-audio", source)
+
+    // fork D: video source/track created only when this call negotiated video; disabled and released with the rest.
+    private val videoSource: VideoSource? = videoConfig?.let { factory.createVideoSource(false) }
+    private val videoTrack: VideoTrack? = videoSource?.let { factory.createVideoTrack("knit-video", it) }
+    private val videoLock = Any()
+    private var videoCapturer: CameraVideoCapturer? = null
+    private var localVideoSink: SurfaceViewRenderer? = null
+    private var remoteVideoSink: SurfaceViewRenderer? = null
+    private var remoteVideoTrack: VideoTrack? = null
 
     // The peer's track and the sink on it that hands its decoded audio to the captions (C-3.7-5), and whether the
     // session has closed, under [sinkLock] — never [pcLock]: the sink is added on the signaling thread, which a stats
@@ -656,8 +710,12 @@ private class WebRtcSession(
         pathWatch =
             try {
                 pc.addTrack(track, listOf("knit"))
+                // fork D: a video call negotiates a second m-line; an audio-only call never reaches this.
+                videoTrack?.let { pc.addTrack(it, listOf("knit")) }
+                startVideoCapture()
                 log(
                     "webrtc: opened (${servers.iceSummary()}, relay=$relayOnly, direct=$direct" +
+                        (if (videoConfig != null) ", video=${videoConfig.width}x${videoConfig.height}@${videoConfig.fps}" else "") +
                         (if (tlsUnchecked) ", turns unchecked" else "") +
                         (if (prune) "" else ", prune off") +
                         (if (followPath) ", prefer ${preferred?.name?.lowercase() ?: "pending"}" else "") + ")",
@@ -669,14 +727,81 @@ private class WebRtcSession(
                     pc.dispose()
                     val _ = runCatching { track.dispose() }
                     source.dispose()
+                    val _ = runCatching { videoCapturer?.dispose() }
+                    val _ = runCatching { videoTrack?.dispose() }
+                    val _ = runCatching { videoSource?.dispose() }
                 }
             }
+    }
+
+    /** fork D: picks the front camera when there is one and starts capture at the negotiated geometry. */
+    private fun startVideoCapture() {
+        val cfg = videoConfig ?: return
+        val enumerator = Camera2Enumerator(appContext)
+        val names = runCatching { enumerator.deviceNames }.getOrDefault(emptyArray())
+        val name = names.firstOrNull { runCatching { enumerator.isFrontFacing(it) }.getOrDefault(false) } ?: names.firstOrNull()
+        val capturer = name?.let { runCatching { enumerator.createCapturer(it, null) }.getOrNull() }
+        if (capturer !is CameraVideoCapturer) {
+            log("webrtc: video requested but no Camera2 capturer is available")
+            videoTrack?.setEnabled(false)
+            return
+        }
+        videoCapturer = capturer
+        val started = runCatching { capturer.startCapture(cfg.width, cfg.height, cfg.fps) }.isSuccess
+        if (!started) log("webrtc: video capture refused (${cfg.width}x${cfg.height}@${cfg.fps})")
+    }
+
+    // fork D: the peer's video track arrived: bind it to the attached renderer (or the next one attached).
+    private fun bindRemoteVideo(remote: VideoTrack) {
+        synchronized(videoLock) {
+            remoteVideoTrack = remote
+            remoteVideoSink?.let { sink -> val _ = runCatching { remote.addSink(sink) } }
+        }
+    }
+
+    override fun attachVideoRenderers(
+        local: Any?,
+        remote: Any?,
+    ) {
+        val localSink = local as? SurfaceViewRenderer
+        val remoteSink = remote as? SurfaceViewRenderer
+        synchronized(videoLock) {
+            localVideoSink?.let { old -> val _ = runCatching { videoTrack?.removeSink(old) } }
+            localVideoSink = localSink
+            localSink?.let { s -> videoTrack?.let { t -> val _ = runCatching { t.addSink(s) } } }
+            remoteVideoSink?.let { old -> val _ = runCatching { remoteVideoTrack?.removeSink(old) } }
+            remoteVideoSink = remoteSink
+            remoteSink?.let { s -> remoteVideoTrack?.let { t -> val _ = runCatching { t.addSink(s) } } }
+        }
+    }
+
+    override fun setVideoEnabled(enabled: Boolean) {
+        val cfg = videoConfig ?: return
+        synchronized(videoLock) {
+            videoTrack?.setEnabled(enabled)
+            val capturer = videoCapturer
+            if (capturer != null) {
+                val _ =
+                    runCatching {
+                        if (enabled) {
+                            capturer.startCapture(cfg.width, cfg.height, cfg.fps)
+                        } else {
+                            capturer.stopCapture()
+                        }
+                    }.onFailure { log("webrtc: video toggle failed: ${it.javaClass.simpleName}") }
+            }
+        }
     }
 
     // The peer's audio track has arrived: its decoded audio, as it plays, to a captions source of this session's own (and
     // a test's ear). Called on the signaling thread; the sink is called on the audio thread, every 10 ms, and must not
     // wait.
     private fun listen(receiver: RtpReceiver) {
+        // fork D: the remote video track has its own sink path; audio sinks remain for captions/ear only.
+        (receiver.track() as? VideoTrack)?.let {
+            bindRemoteVideo(it)
+            return
+        }
         if (captions == null && ear == null) return
         val remote = receiver.track() as? AudioTrack ?: return
         val taps = listOfNotNull(captions?.source(), ear?.invoke())
@@ -711,6 +836,8 @@ private class WebRtcSession(
 
     override suspend fun answer(remoteOffer: String): String? {
         if (!apply { pc.setRemoteDescription(it, SessionDescription(SessionDescription.Type.OFFER, remoteOffer)) }) return null
+        // fork D: an older peer answers audio only — stop capture and drop video instead of sending black frames.
+        if (videoConfig != null && !CallVideoPolicy.hasVideoMline(remoteOffer)) setVideoEnabled(false)
         val description = create { pc.createAnswer(it, MediaConstraints()) } ?: return null
         if (!apply { pc.setLocalDescription(it, description) }) return null
         return gatheredDescription("answer")
@@ -762,8 +889,12 @@ private class WebRtcSession(
         return sdp
     }
 
-    override suspend fun accept(remoteAnswer: String): Boolean =
-        apply { pc.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, remoteAnswer)) }
+    override suspend fun accept(remoteAnswer: String): Boolean {
+        val ok = apply { pc.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, remoteAnswer)) }
+        // fork D: the callee answered without a video m-line: degrade this session to audio.
+        if (ok && videoConfig != null && !CallVideoPolicy.hasVideoMline(remoteAnswer)) setVideoEnabled(false)
+        return ok
+    }
 
     override fun addCandidates(lines: List<String>) {
         if (closed) return
@@ -846,6 +977,19 @@ private class WebRtcSession(
         // dispose() closes the connection and its senders; the source is ours to free.
         pc.dispose()
         source.dispose()
+        tidy {
+            synchronized(videoLock) {
+                localVideoSink?.let { s -> videoTrack?.removeSink(s) }
+                localVideoSink = null
+                remoteVideoSink?.let { s -> remoteVideoTrack?.removeSink(s) }
+                remoteVideoSink = null
+                remoteVideoTrack = null
+            }
+        }
+        tidy { videoCapturer?.stopCapture() }
+        tidy { videoCapturer?.dispose() }
+        tidy { videoTrack?.dispose() }
+        tidy { videoSource?.dispose() }
         log("webrtc: closed")
         onDisposed(this)
     }

@@ -1,5 +1,13 @@
 package app.getknit.knit.call
 
+/** fork D: video parameters chosen by [CallVideoPolicy] for one call (30/45/60 fps ladder). */
+data class VideoCallConfig(
+    val fps: Int,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+)
+
 /**
  * The media seam of a voice call: WebRTC where calls are wired (`ui/call/WebRtcCallMedia`), a fake under test.
  * Opus over DTLS-SRTP, audio only (docs/VOICE_CALLS.md §3.7). [CallManager] owns every decision; this only moves
@@ -18,6 +26,19 @@ fun interface CallMedia {
         direct: Boolean,
         events: (MediaEvent) -> Unit,
     ): CallSession
+
+    /**
+     * fork D: like [open], but the session also negotiates a video m-line with [video]'s capture/encode
+     * settings. Implementations without video fall back to [open] (audio only), and a peer whose offer or
+     * answer carries no `m=video` degrades the session to audio automatically.
+     */
+    fun openVideo(
+        servers: List<TurnServer>,
+        relayOnly: Boolean,
+        direct: Boolean,
+        video: VideoCallConfig,
+        events: (MediaEvent) -> Unit,
+    ): CallSession = open(servers, relayOnly, direct, events)
 
     /**
      * A build that takes no live calls (`LIVE_CALLS_WIRED` off, ADR 2026-10.swvp): [CallManager] places every call as a
@@ -61,6 +82,18 @@ interface CallSession {
     fun addCandidates(lines: List<String>)
 
     fun setMuted(muted: Boolean)
+
+    /**
+     * fork D: attaches the local/remote preview surfaces (the WebRTC session casts them to its renderer
+     * type). Audio-only sessions and test fakes inherit a no-op.
+     */
+    fun attachVideoRenderers(
+        local: Any?,
+        remote: Any?,
+    ) = Unit
+
+    /** fork D: enables or disables the negotiated video track (no-op for audio-only sessions). */
+    fun setVideoEnabled(enabled: Boolean) = Unit
 
     /**
      * The selected candidate pair's types, `local/remote` (e.g. `relay/srflx`), with `/wifi-direct` after them when the
