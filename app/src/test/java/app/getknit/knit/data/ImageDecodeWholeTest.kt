@@ -12,6 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.GraphicsMode
@@ -32,6 +34,16 @@ class ImageDecodeWholeTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val dir = File(context.cacheDir, "whole-${System.nanoTime()}").apply { mkdirs() }
     private val crew by lazy { repoFile("app/src/androidTest/assets/redact/crew.jpg").readBytes() }
+
+    @Before
+    fun nativeGraphicsNeeded() {
+        // Robolectric 4.18.1 的原生 ImageDecoder 在 Windows 上抛 "Not supported on Windows"，
+        // 这里专测平台原生解码器的截断判定，无法用 BitmapFactory 替代；Linux CI 全量执行。
+        Assume.assumeFalse(
+            "native ImageDecoder is unavailable on Windows",
+            System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true),
+        )
+    }
 
     @After
     fun tearDown() {

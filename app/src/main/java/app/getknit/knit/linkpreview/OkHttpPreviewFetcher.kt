@@ -40,10 +40,12 @@ import java.util.concurrent.TimeUnit
 class OkHttpPreviewFetcher(
     private val clientFor: () -> OkHttpClient?,
     private val hopPolicy: (String) -> String? = LinkPreviewPolicy::normalize,
+    // fork: 路径控制——生产恒为 true（严格模式禁用一切第三方预览抓取）；仅测试可注入 false
+    // 以保留对 DNS/跳转/超时/大小上限等底层抓取逻辑的回归覆盖。
+    private val pathControlEnabled: Boolean = true,
 ) : PreviewFetcher {
     override suspend fun fetchPage(url: String): PageFetch {
-        // fork: 路径控制——严格模式禁用链接预览抓取（不向任何第三方发请求）。
-        return PageFetch.Failed("path-control")
+        if (pathControlEnabled) return PageFetch.Failed("path-control")
         val client = clientFor() ?: return PageFetch.Offline
         return withContext(Dispatchers.IO) {
             when (val hop = walk(client, url, ACCEPT_PAGE, MAX_PAGE_HOPS, MAX_HTML_BYTES, hardCap = false, ::acceptsPage)) {
@@ -59,7 +61,7 @@ class OkHttpPreviewFetcher(
 
     override suspend fun fetchImage(url: String): ImageFetch {
         // fork: 路径控制——严格模式禁用链接预览抓取（不向任何第三方发请求）。
-        return ImageFetch.Failed("path-control")
+        if (pathControlEnabled) return ImageFetch.Failed("path-control")
         val client = clientFor() ?: return ImageFetch.Offline
         return withContext(Dispatchers.IO) {
             when (val hop = walk(client, url, ACCEPT_IMAGE, MAX_IMAGE_HOPS, MAX_IMAGE_BYTES, hardCap = true, ::acceptsImage)) {

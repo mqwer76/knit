@@ -24,6 +24,14 @@ import java.util.Collections
  * `PunchPolicy.GIVE_UP_MS` ends at their next probe round.
  */
 class LabInternet {
+    init {
+        // fork 路径控制：lab 的假 STUN 服务器用保留测试域名 `stun.lab.example`，按 EgressPolicy 默认
+        // 会被当作“不可信公网 ICE 主机”过滤掉，导致直连链路拿不到 srflx 候选、永远 NO_PATH。
+        // 仅在本测试基础设施里登记该域名为可信，生产/其他测试不受影响。
+        val policy = app.getknit.knit.net.EgressPolicy
+        policy.trustedIceHosts = policy.trustedIceHosts + STUN_HOST
+    }
+
     val net = FakeLinkNet().apply { stunServer(STUN_HOST, byteArrayOf(198.toByte(), 51, 100, 7)) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val opened = Collections.synchronizedList(ArrayList<LinkArq>())

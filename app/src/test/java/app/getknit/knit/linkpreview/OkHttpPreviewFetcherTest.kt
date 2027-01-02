@@ -37,6 +37,7 @@ class OkHttpPreviewFetcherTest {
                     .build()
             },
             hopPolicy = { url -> url.takeIf { it != refusedHop } },
+            pathControlEnabled = false, // 此套件专测抓取器自身逻辑；严格模式封锁另由生产默认保证
         )
 
     @Before
@@ -288,7 +289,7 @@ class OkHttpPreviewFetcherTest {
 
     @Test
     fun withoutABoundClientEverythingIsOffline() {
-        val offline = OkHttpPreviewFetcher(clientFor = { null })
+        val offline = OkHttpPreviewFetcher(clientFor = { null }, pathControlEnabled = false)
         assertEquals(PageFetch.Offline, runBlocking { offline.fetchPage("https://example.com/") })
         assertEquals(ImageFetch.Offline, runBlocking { offline.fetchImage("https://example.com/p.jpg") })
     }

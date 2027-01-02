@@ -270,7 +270,30 @@ class PartialBlobs(
         val dest = File(dir, "$hash$SUFFIX")
         val inside = dest.canonicalPath.startsWith(dir.canonicalPath + File.separator)
         // rename(2) replaces the held file in one step; a reader with it open keeps reading the old bytes.
-        val moved = inside && file.renameTo(dest)
+        // On Windows java.io.File.renameTo refuses to replace an existing target, so use Files.move with
+        // REPLACE_EXISTING there (ATOMIC_MOVE first, which is what Linux rename(2) already gives us).
+        val moved =
+            inside &&
+                try {
+                    try {
+                        java.nio.file.Files.move(
+                            file.toPath(),
+                            dest.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                        true
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        java.nio.file.Files.move(
+                            file.toPath(),
+                            dest.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                        true
+                    }
+                } catch (_: java.io.IOException) {
+                    false
+                }
         if (moved) {
             entries.remove(hash)
             entries[hash] = Entry(dest, length, now())

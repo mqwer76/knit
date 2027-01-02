@@ -35,6 +35,7 @@ class OkHttpPreviewFetcherDnsTest {
                     ).build()
             },
             hopPolicy = { it },
+            pathControlEnabled = false, // 专测 BoundDns 的私网地址拒绝；严格模式封锁由生产默认保证
         )
 
     @Before
